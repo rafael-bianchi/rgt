@@ -1,7 +1,9 @@
 # Gemini CLI
 
-**RGT canonical agent**: `gemini`. RGT currently writes a TOML command entry labeled `PostToolUse`; its schema and client discovery are not verified. `rgt init` also writes an RGT-owned guidance block to project `GEMINI.md`, or `~/.gemini/GEMINI.md` with `-g`. Comparative source points to a `BeforeTool` contract, which cannot prove a completed read.
+**RGT canonical agent**: `gemini`. RGT writes a nested `AfterTool` hook group in `.gemini/settings.json` (`~/.gemini/settings.json` with `-g`) with matcher `read_file|run_shell_command`, plus an RGT-owned guidance block to project `GEMINI.md` or `~/.gemini/GEMINI.md`. Legacy RGT-owned `.gemini/hooks.toml` entries are backed up (`.rgt.bak`) and stripped/deleted on init.
 
-No successful-read path is established; there is no stable read-path ID or automatic value-capture claim. A before event, command string, or file path is ineligible. The current result fields and required neutral response are unknown. Use instruction-only value recording until a documented completion result is established.
+## Candidate read paths
+
+`gemini-read-file-llm-content` (`read_file`) and `gemini-shell-read-output` (`run_shell_command`) normalize `AfterTool` events carrying `tool_response.llmContent` (with legacy fallback to `content`/`stdout`) when `tool_response.error` is null/absent and decoded bytes match the current file snapshot. Live Gemini CLI version/platform behavior and discovery remain **unverified**; `BeforeTool`, errors, and incomplete results are excluded.
 
 **Vendor sources**: [Gemini CLI hooks documentation](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md), [GEMINI.md context files](https://geminicli.com/docs/cli/gemini-md/). **Comparative source**: [`evidence.md`](../../../specs/044-verify-harness-compatibility/evidence.md#gemini-cli).

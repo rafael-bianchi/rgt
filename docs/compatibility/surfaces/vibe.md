@@ -1,7 +1,9 @@
 # Mistral Vibe
 
-**RGT canonical agent**: `vibe`. RGT writes a `pre_tool` TOML entry and recording guidance in project `AGENTS.md` or, for `rgt init -g`, `~/.vibe/AGENTS.md`. Vibe documents these as loaded instructions, subject to project trust. Reload or start a new Vibe session after initialization. The old `~/.vibe/prompts/rgt.md` path is a custom replacement system prompt that loads only when `system_prompt_id` selects it; simply installing that file does not activate it. RGT no longer writes it. `rgt doctor` checks the loaded instruction path separately from hook registration, but cannot prove actual loading.
+**RGT canonical agent**: `vibe`. RGT writes a `[[hooks]]` entry (`name = "rgt"`, `type = "post_tool"`, `match = "read_file|bash"`) in `.vibe/hooks.toml` (`~/.vibe/hooks.toml` with `-g`), plus recording guidance in project `AGENTS.md` or `~/.vibe/AGENTS.md`. Legacy RGT-owned `[[pre_tool]]` / `[hooks].pre_tool` entries in `.vibe/config.toml` or `.vibe/hooks.toml` are backed up (`.rgt.bak`) and stripped on init. The old `~/.vibe/prompts/rgt.md` path is retired.
 
-The pre-tool event cannot establish successful completion or consumed content. The current registration schema, version/platform, and live loading are unverified. No stable successful-read path is established and no automatic value-capture claim is made. The read tool/result fields and host no-op response are unknown. Follow the loaded instructions to run `rgt record <file>` after a successful read until a supported completion event with full content is established.
+## Candidate read paths
+
+`vibe-read-file-post` (`read_file`) and `vibe-bash-read-post` (`bash`) accept `post_tool` payloads with completed `tool_response`/`tool_output`/`result` text matching the current file snapshot. `pre_tool`, write/edit tools, and incomplete or snapshot-mismatched content are excluded. Live Vibe version/platform behavior remains **unverified**; reload Vibe and follow loaded guidance for manual `rgt record <file>`.
 
 **Vendor source**: [Mistral Vibe README](https://github.com/mistralai/mistral-vibe/blob/main/README.md). **Comparative source**: [`evidence.md`](../../../specs/044-verify-harness-compatibility/evidence.md#mistral-vibe).

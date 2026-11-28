@@ -1063,6 +1063,7 @@ fn extract_cwd(value: &serde_json::Value) -> Option<String> {
     value
         .pointer("/tool_input/cwd")
         .or_else(|| value.pointer("/args/cwd"))
+        .or_else(|| value.pointer("/workspace_roots/0"))
         .or_else(|| value.get("cwd"))
         .and_then(|c| c.as_str())
         .map(str::to_string)
@@ -1096,10 +1097,15 @@ pub fn normalize_agent_event_with_phase(
         }
         Some("windsurf") => windsurf_dialect(&value),
         Some("copilot") => copilot_dialect(&value),
+        Some("gemini") => gemini_dialect(&value),
+        Some("vibe") => vibe_dialect(&value),
+        Some("pi") => pi_dialect(&value),
+        Some("hermes") => hermes_dialect(&value),
+        Some("cline") => cline_dialect(&value),
+        Some("antigravity") => antigravity_dialect(&value),
         Some("opencode") => {
             opencode_native_read_dialect(&value).or_else(|| command_dialect(&value))
         }
-        Some("gemini") | Some("vibe") | Some("pi") | Some("hermes") => command_dialect(&value),
         Some(_) => None,
     }?;
 
@@ -1281,31 +1287,27 @@ fn extract_text_content(tool_response: &serde_json::Value) -> Option<String> {
 }
 
 fn default_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
-    let payload = parse_hook_payload(&value.to_string()).ok()?;
-    let path = payload
-        .tool_input
-        .as_ref()
-        .and_then(|t| {
-            t.path.clone().or_else(|| t.file_path.clone()).or_else(|| {
-                value
-                    .pointer("/tool_input/filePath")
-                    .and_then(|v| v.as_str())
+    let path = non_empty_str(value.pointer("/tool_input/path"))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/file_path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/filePath")))
+        .or_else(|| non_empty_str(value.pointer("/args/filePath")))
+        .or_else(|| non_empty_str(value.pointer("/args/path")));
+    let tool_response_text = value.get("tool_response").and_then(|tr| {
+        tr.as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                tr.get("content")
+                    .or_else(|| tr.pointer("/file/content"))
+                    .or_else(|| tr.get("text"))
+                    .and_then(serde_json::Value::as_str)
                     .map(str::to_string)
             })
-        })
-        .or_else(|| {
-            value
-                .pointer("/tool_input/filePath")
-                .or_else(|| value.pointer("/args/filePath"))
-                .or_else(|| value.pointer("/args/path"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        });
-    let content = payload
-        .tool_response
-        .as_ref()
-        .and_then(|r| r.content.clone())
-        .or_else(|| value.get("tool_response").and_then(extract_text_content));
+            .or_else(|| extract_response_text(Some(tr)))
+    });
+    let content = tool_response_text
+        .or_else(|| extract_response_text(value.get("tool_output")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
     let pdf_base64 = value.get("tool_response").and_then(pdf_envelope_base64);
     let cwd = extract_cwd(value);
 
@@ -1338,6 +1340,8 @@ fn normalized_capture(
     let event = value
         .get("event")
         .or_else(|| value.get("hook_event_name"))
+        .or_else(|| value.get("hookName"))
+        .or_else(|| value.get("hookEventName"))
         .or_else(|| value.get("event_name"))
         .or_else(|| value.get("agent_action_name"))
         .and_then(serde_json::Value::as_str)
@@ -1345,12 +1349,20 @@ fn normalized_capture(
         .to_ascii_lowercase();
     let phase = if event.contains("pre") || event.contains("before") {
         CapturePhase::Before
-    } else if event.contains("post") || event.contains("after") {
+    } else if event.contains("post")
+        || event.contains("after")
+        || matches!(event.as_str(), "tool_result" | "tool.execute.after")
+        || value.get("toolResult").is_some()
+    {
         CapturePhase::After
     } else {
         CapturePhase::Unknown
     };
-    let response = value.get("tool_response");
+    let response = value
+        .get("tool_response")
+        .or_else(|| value.get("tool_output"))
+        .or_else(|| value.get("toolResult"))
+        .or_else(|| value.get("result"));
     let bool_at = |object: &serde_json::Value, key: &str| {
         object.get(key).and_then(serde_json::Value::as_bool) == Some(true)
     };
@@ -1359,14 +1371,20 @@ fn normalized_capture(
             .get("error")
             .is_some_and(|error| !error.is_null() && error != "")
     };
+    let result_type = response
+        .and_then(|r| r.get("resultType"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_ascii_lowercase);
     let canceled = bool_at(value, "canceled")
         || bool_at(value, "cancelled")
+        || matches!(result_type.as_deref(), Some("canceled" | "cancelled"))
         || response.is_some_and(|r| bool_at(r, "canceled") || bool_at(r, "cancelled"));
     let failed = value.get("success").and_then(serde_json::Value::as_bool) == Some(false)
         || bool_at(value, "failed")
         || bool_at(value, "is_error")
         || bool_at(value, "isError")
         || has_error(value)
+        || matches!(result_type.as_deref(), Some("failure" | "error" | "denied"))
         || response.is_some_and(|r| {
             r.get("success").and_then(serde_json::Value::as_bool) == Some(false)
                 || bool_at(r, "failed")
@@ -1457,58 +1475,266 @@ fn pdf_envelope_base64(tool_response: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Copilot dual dialect: VS Code Chat (snake_case, default shape) or Copilot
-/// CLI (camelCase with JSON-stringified `toolArgs`).
+/// Copilot dual dialect: VS Code Chat / Copilot CLI modern `version: 1`
+/// (`toolName`, `toolArgs` object or JSON string, `toolResult.textResultForLlm`),
+/// plus legacy `tool_input`/`tool_response` and `command_dialect` fallbacks.
 fn copilot_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
     if value.get("tool_input").is_some() || value.get("tool_response").is_some() {
-        return default_dialect(value);
+        return match default_dialect(value) {
+            Some(c) if c.path.is_some() => Some(c),
+            _ => command_dialect(value),
+        };
     }
     let cwd = extract_cwd(value);
-    let raw_content = value
-        .get("content")
-        .or_else(|| value.get("stdout"))
-        .or_else(|| value.get("output"))
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    let (unwrapped_content, line_mapping) = match raw_content {
-        Some(ref text) => {
-            let (u, m) = unwrap_line_numbered_content(text);
-            (Some(u), Some(m))
-        }
-        None => (None, None),
+    let raw_content = non_empty_str(value.pointer("/toolResult/textResultForLlm"))
+        .or_else(|| non_empty_str(value.pointer("/toolResult/content")))
+        .or_else(|| non_empty_str(value.pointer("/toolResult/text")))
+        .or_else(|| non_empty_str(value.get("toolResult")))
+        .or_else(|| non_empty_str(value.get("content")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
+    let (unwrapped_content, line_mapping) = unwrap_optional_content(raw_content);
+
+    let parsed_args = match value.get("toolArgs") {
+        Some(serde_json::Value::String(s)) => serde_json::from_str::<serde_json::Value>(s).ok(),
+        Some(obj @ serde_json::Value::Object(_)) => Some(obj.clone()),
+        _ => None,
     };
 
-    if let Some(args_str) = value.get("toolArgs").and_then(|t| t.as_str()) {
-        if let Ok(args) = serde_json::from_str::<serde_json::Value>(args_str) {
-            if let Some(path) = args
-                .get("path")
-                .or_else(|| args.get("file_path"))
-                .and_then(|p| p.as_str())
-            {
-                return Some(normalized_capture(
-                    value,
-                    Some(path.to_string()),
-                    unwrapped_content,
-                    line_mapping,
-                    None,
-                    cwd,
-                ));
-            }
-            if let Some(cmd) = args.get("command").and_then(|c| c.as_str()) {
-                return Some(normalized_capture(
-                    value,
-                    extract_path_from_command(cmd),
-                    unwrapped_content,
-                    line_mapping,
-                    None,
-                    cwd,
-                ));
-            }
+    if let Some(args) = parsed_args {
+        if let Some(path) = non_empty_str(args.get("path"))
+            .or_else(|| non_empty_str(args.get("file_path")))
+            .or_else(|| non_empty_str(args.get("filePath")))
+        {
+            return Some(normalized_capture(
+                value,
+                Some(path),
+                unwrapped_content,
+                line_mapping,
+                None,
+                cwd,
+            ));
+        }
+        if let Some(cmd) =
+            non_empty_str(args.get("command")).or_else(|| non_empty_str(args.get("cmd")))
+        {
+            return Some(normalized_capture(
+                value,
+                extract_path_from_command(&cmd),
+                unwrapped_content,
+                line_mapping,
+                None,
+                cwd,
+            ));
         }
     }
 
     command_dialect(value)
+}
+
+fn non_empty_str(v: Option<&serde_json::Value>) -> Option<String> {
+    v.and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn unwrap_optional_content(content: Option<String>) -> (Option<String>, Option<Vec<u32>>) {
+    match content {
+        Some(ref text) if !text.trim().is_empty() => {
+            let (unwrapped, mapping) = unwrap_line_numbered_content(text);
+            (Some(unwrapped), Some(mapping))
+        }
+        _ => (None, None),
+    }
+}
+
+fn extract_text_parts(value: Option<&serde_json::Value>) -> Option<String> {
+    let v = value?;
+    if let Some(s) = non_empty_str(Some(v)) {
+        return Some(s);
+    }
+    if let Some(arr) = v.as_array() {
+        let joined: String = arr
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .or_else(|| part.get("content"))
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| part.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        if !joined.trim().is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+fn extract_response_text(value: Option<&serde_json::Value>) -> Option<String> {
+    let v = value?;
+    if let Some(s) = non_empty_str(Some(v)) {
+        return Some(s);
+    }
+    extract_text_parts(v.get("llmContent"))
+        .or_else(|| extract_text_content(v))
+        .or_else(|| non_empty_str(v.get("stdout")))
+        .or_else(|| non_empty_str(v.get("output")))
+}
+
+/// Gemini CLI (`AfterTool`): `tool_name` (`read_file` | `run_shell_command`),
+/// `tool_input.{file_path, path, command}`, and `tool_response.llmContent`.
+fn gemini_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/tool_input/file_path"))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/filePath")))
+        .or_else(|| extract_command_str(value).and_then(|c| extract_path_from_command(&c)));
+    let content = extract_response_text(value.get("tool_response"))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
+    if path.is_none() && content.is_none() {
+        return command_dialect(value);
+    }
+    let cwd = extract_cwd(value);
+    let (unwrapped, mapping) = unwrap_optional_content(content);
+    Some(normalized_capture(
+        value, path, unwrapped, mapping, None, cwd,
+    ))
+}
+
+/// Mistral Vibe (`post_tool`): `tool_name` (`read_file` | `bash`),
+/// `tool_input.{path, file_path, command}`, and `tool_response`/`tool_output`/`output`/`result`.
+fn vibe_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/tool_input/file_path"))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/filePath")))
+        .or_else(|| extract_command_str(value).and_then(|c| extract_path_from_command(&c)));
+    let content = extract_response_text(value.get("tool_response"))
+        .or_else(|| extract_response_text(value.get("tool_output")))
+        .or_else(|| extract_response_text(value.get("result")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")))
+        .or_else(|| non_empty_str(value.get("content")));
+    if path.is_none() && content.is_none() {
+        return command_dialect(value);
+    }
+    let cwd = extract_cwd(value);
+    let (unwrapped, mapping) = unwrap_optional_content(content);
+    Some(normalized_capture(
+        value, path, unwrapped, mapping, None, cwd,
+    ))
+}
+
+/// Pi extension (`tool_result`): `toolName` (`read` | `bash`), `input.{path, file_path, command}`,
+/// `content` (string or `[{type:"text",text}]`), `isError`, plus `result` / `command_dialect` fallbacks.
+fn pi_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/input/path"))
+        .or_else(|| non_empty_str(value.pointer("/input/file_path")))
+        .or_else(|| non_empty_str(value.pointer("/input/filePath")))
+        .or_else(|| {
+            non_empty_str(value.pointer("/input/command"))
+                .or_else(|| extract_command_str(value))
+                .and_then(|c| extract_path_from_command(&c))
+        })
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/file_path")));
+    let content = extract_text_parts(value.get("content"))
+        .or_else(|| extract_response_text(value.get("result")))
+        .or_else(|| extract_response_text(value.get("tool_response")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
+    if path.is_none() && content.is_none() {
+        return command_dialect(value);
+    }
+    let cwd = extract_cwd(value);
+    let (unwrapped, mapping) = unwrap_optional_content(content);
+    let mut capture = normalized_capture(value, path, unwrapped, mapping, None, cwd);
+    if capture.phase == CapturePhase::Unknown && value.get("toolName").is_some() {
+        capture.phase = CapturePhase::After;
+    }
+    Some(capture)
+}
+
+/// Hermes plugin (`post_tool_call`): `tool_name` (`read_file` | `terminal`),
+/// `args.{path, file_path, command}`, and `result` (string or object), plus legacy fallbacks.
+fn hermes_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/args/path"))
+        .or_else(|| non_empty_str(value.pointer("/args/file_path")))
+        .or_else(|| non_empty_str(value.pointer("/args/filePath")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/file_path")))
+        .or_else(|| extract_command_str(value).and_then(|c| extract_path_from_command(&c)));
+    let content = extract_response_text(value.get("result"))
+        .or_else(|| extract_response_text(value.get("tool_response")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")))
+        .or_else(|| non_empty_str(value.get("content")));
+    if path.is_none() && content.is_none() {
+        return command_dialect(value);
+    }
+    let cwd = extract_cwd(value);
+    let (unwrapped, mapping) = unwrap_optional_content(content);
+    let mut capture = normalized_capture(value, path, unwrapped, mapping, None, cwd);
+    if capture.phase == CapturePhase::Unknown && value.get("args").is_some() {
+        capture.phase = CapturePhase::After;
+    }
+    Some(capture)
+}
+
+/// Cline (`PostToolUse`): `hookName` (`"PostToolUse"`), `toolName`
+/// (`read_file` | `execute_command`), `toolInput.{file_path, path, command}`,
+/// and `toolResult.{content, success}`, plus legacy command fallback.
+fn cline_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/toolInput/file_path"))
+        .or_else(|| non_empty_str(value.pointer("/toolInput/path")))
+        .or_else(|| non_empty_str(value.pointer("/toolInput/filePath")))
+        .or_else(|| {
+            non_empty_str(value.pointer("/toolInput/command"))
+                .or_else(|| non_empty_str(value.pointer("/toolInput/cmd")))
+                .or_else(|| extract_command_str(value))
+                .and_then(|c| extract_path_from_command(&c))
+        })
+        .or_else(|| non_empty_str(value.pointer("/tool_input/file_path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")));
+    let content = extract_response_text(value.get("toolResult"))
+        .or_else(|| extract_response_text(value.get("tool_response")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
+    if path.is_none() && content.is_none() {
+        return command_dialect(value);
+    }
+    let cwd = extract_cwd(value);
+    let (unwrapped, mapping) = unwrap_optional_content(content);
+    Some(normalized_capture(
+        value, path, unwrapped, mapping, None, cwd,
+    ))
+}
+
+/// Google Antigravity (`PostToolUse`): `hookEventName: "PostToolUse"`,
+/// `toolCall.{name, args}`, `error`, `cwd`. Antigravity omits completed file
+/// output on `PostToolUse`, so `content_complete` is ALWAYS `false` and
+/// `completed_content` is ALWAYS `None` (`CaptureTier::InstructionOnly`).
+fn antigravity_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
+    let path = non_empty_str(value.pointer("/toolCall/args/file_path"))
+        .or_else(|| non_empty_str(value.pointer("/toolCall/args/path")))
+        .or_else(|| non_empty_str(value.pointer("/toolCall/args/TargetFile")))
+        .or_else(|| non_empty_str(value.pointer("/toolCall/args/AbsolutePath")))
+        .or_else(|| {
+            non_empty_str(value.pointer("/toolCall/args/command"))
+                .or_else(|| non_empty_str(value.pointer("/toolCall/args/CommandLine")))
+                .or_else(|| extract_command_str(value))
+                .and_then(|c| extract_path_from_command(&c))
+        })
+        .or_else(|| non_empty_str(value.pointer("/tool_input/file_path")))
+        .or_else(|| non_empty_str(value.pointer("/tool_input/path")));
+    let cwd = non_empty_str(value.pointer("/toolCall/args/cwd")).or_else(|| extract_cwd(value));
+    let mut capture = normalized_capture(value, path, None, None, None, cwd);
+    capture.content_complete = false;
+    capture.completed_content = None;
+    capture.content = None;
+    capture.source_line_mapping = None;
+    capture.pdf_base64 = None;
+    Some(capture)
 }
 
 /// Command-based dialect (gemini, vibe, opencode, pi, hermes, and the Bash
@@ -1521,15 +1747,10 @@ fn command_dialect(value: &serde_json::Value) -> Option<NormalizedCapture> {
     let command = extract_command_str(value);
     let path = command.as_deref().and_then(extract_path_from_command);
     let cwd = extract_cwd(value);
-    let content = value
-        .pointer("/tool_response/stdout")
-        .or_else(|| value.pointer("/tool_response/output"))
-        .or_else(|| value.pointer("/tool_response/content"))
-        .or_else(|| value.get("stdout"))
-        .or_else(|| value.get("output"))
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string());
+    let content = extract_response_text(value.get("tool_response"))
+        .or_else(|| extract_response_text(value.get("tool_output")))
+        .or_else(|| non_empty_str(value.get("stdout")))
+        .or_else(|| non_empty_str(value.get("output")));
 
     let (unwrapped_content, line_mapping) = match content {
         Some(ref text) => {

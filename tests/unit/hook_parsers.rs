@@ -1059,3 +1059,217 @@ fn extract_path_from_command_handles_shell_arrays_newlines_python_sed_redirectio
         Some("data.csv".to_string())
     );
 }
+
+#[test]
+fn us1_modernized_agent_dialects_parse_2026_and_legacy_shapes() {
+    // Gemini CLI AfterTool read_file + llmContent, plus error rejection
+    let gemini_ok = r#"{
+        "hook_event_name": "AfterTool",
+        "cwd": "/repo",
+        "tool_name": "read_file",
+        "tool_input": { "file_path": "data.csv" },
+        "tool_response": { "llmContent": "revenue,cost\n100,40\n", "error": null }
+    }"#;
+    let cap = normalize_agent_event(Some("gemini"), gemini_ok).unwrap();
+    assert_eq!(cap.path.as_deref(), Some("data.csv"));
+    assert_eq!(
+        cap.completed_content.as_deref(),
+        Some("revenue,cost\n100,40\n")
+    );
+    assert_eq!(cap.cwd.as_deref(), Some("/repo"));
+    assert!(cap.is_value_capture_eligible());
+
+    let gemini_err = r#"{
+        "hook_event_name": "AfterTool",
+        "tool_name": "read_file",
+        "tool_input": { "file_path": "data.csv" },
+        "tool_response": { "llmContent": "100\n", "error": "permission denied" }
+    }"#;
+    let err_cap = normalize_agent_event(Some("gemini"), gemini_err).unwrap();
+    assert!(!err_cap.is_value_capture_eligible());
+
+    // Copilot v1 object toolArgs + toolResult.textResultForLlm, and failure rejection
+    let copilot_v1 = r#"{
+        "cwd": "/repo",
+        "toolName": "view",
+        "toolArgs": { "path": "data.csv" },
+        "toolResult": { "resultType": "success", "textResultForLlm": "100\n" }
+    }"#;
+    let cp = normalize_agent_event(Some("copilot"), copilot_v1).unwrap();
+    assert_eq!(cp.path.as_deref(), Some("data.csv"));
+    assert_eq!(cp.completed_content.as_deref(), Some("100\n"));
+    assert!(cp.is_value_capture_eligible());
+
+    let copilot_fail = r#"{
+        "toolName": "view",
+        "toolArgs": { "path": "data.csv" },
+        "toolResult": { "resultType": "failure", "textResultForLlm": "100\n" }
+    }"#;
+    assert!(!normalize_agent_event(Some("copilot"), copilot_fail)
+        .unwrap()
+        .is_value_capture_eligible());
+
+    // Vibe post_tool read_file & bash, plus pre_tool rejection
+    let vibe_read = r#"{
+        "hook_event_name": "post_tool",
+        "tool_name": "read_file",
+        "tool_input": { "path": "metrics.csv" },
+        "tool_response": { "content": "val,77\n" }
+    }"#;
+    let vp = normalize_agent_event(Some("vibe"), vibe_read).unwrap();
+    assert_eq!(vp.path.as_deref(), Some("metrics.csv"));
+    assert_eq!(vp.completed_content.as_deref(), Some("val,77\n"));
+    assert!(vp.is_value_capture_eligible());
+
+    let vibe_pre = vibe_read.replace("post_tool", "pre_tool");
+    assert!(!normalize_agent_event(Some("vibe"), &vibe_pre)
+        .unwrap()
+        .is_value_capture_eligible());
+
+    // Pi tool_result read & isError
+    let pi_read = r#"{
+        "toolName": "read",
+        "input": { "path": "pi.csv" },
+        "content": [{ "type": "text", "text": "score,99\n" }],
+        "isError": false,
+        "cwd": "/repo"
+    }"#;
+    let pp = normalize_agent_event(Some("pi"), pi_read).unwrap();
+    assert_eq!(pp.path.as_deref(), Some("pi.csv"));
+    assert_eq!(pp.completed_content.as_deref(), Some("score,99\n"));
+    assert_eq!(pp.cwd.as_deref(), Some("/repo"));
+    assert!(pp.is_value_capture_eligible());
+
+    let pi_err = pi_read.replace("\"isError\": false", "\"isError\": true");
+    assert!(!normalize_agent_event(Some("pi"), &pi_err)
+        .unwrap()
+        .is_value_capture_eligible());
+
+    // Hermes post_tool_call read_file & terminal + legacy command fallback
+    let hermes_read = r#"{
+        "event": "post_tool_call",
+        "tool_name": "read_file",
+        "args": { "path": "h.csv" },
+        "result": "n,123\n"
+    }"#;
+    let hp = normalize_agent_event(Some("hermes"), hermes_read).unwrap();
+    assert_eq!(hp.path.as_deref(), Some("h.csv"));
+    assert_eq!(hp.completed_content.as_deref(), Some("n,123\n"));
+    assert!(hp.is_value_capture_eligible());
+
+    let hermes_legacy = r#"{
+        "event": "post_tool_call",
+        "command": "cat legacy.csv",
+        "stdout": "k,42\n"
+    }"#;
+    let hl = normalize_agent_event(Some("hermes"), hermes_legacy).unwrap();
+    assert_eq!(hl.path.as_deref(), Some("legacy.csv"));
+    assert_eq!(hl.completed_content.as_deref(), Some("k,42\n"));
+    assert!(hl.is_value_capture_eligible());
+}
+
+#[test]
+fn us2_claude_string_and_object_tool_response_and_cursor_tool_output() {
+    // Claude Code plain-string tool_response (raw & line-numbered)
+    let claude_str = r#"{
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "q1.csv" },
+        "tool_response": "revenue,cost\n100,40\n",
+        "cwd": "/repo"
+    }"#;
+    let c1 = normalize_agent_event(Some("claude-code"), claude_str).unwrap();
+    assert_eq!(c1.path.as_deref(), Some("q1.csv"));
+    assert_eq!(
+        c1.completed_content.as_deref(),
+        Some("revenue,cost\n100,40\n")
+    );
+    assert!(c1.is_value_capture_eligible());
+
+    let claude_numbered = "\u{feff}{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"q1.csv\"},\"tool_response\":\"     1\\trevenue\\n     2\\t100\\n\"}";
+    let c2 = normalize_agent_event(Some("claude-code"), claude_numbered).unwrap();
+    assert_eq!(c2.completed_content.as_deref(), Some("revenue\n100\n"));
+    assert!(c2.is_value_capture_eligible());
+
+    // Structured object fallback + PDF envelope preservation
+    let claude_pdf = r#"{
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "invoice.pdf" },
+        "tool_response": { "type": "pdf", "file": { "base64": "JVBERi0xLjQ=" } }
+    }"#;
+    let c3 = normalize_agent_event(Some("claude-code"), claude_pdf).unwrap();
+    assert_eq!(c3.pdf_base64.as_deref(), Some("JVBERi0xLjQ="));
+    assert!(c3.is_value_capture_eligible());
+
+    // Cursor postToolUse Read & Shell with tool_output and workspace_roots
+    let cursor_read = r#"{
+        "hook_event_name": "postToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "cursor.csv" },
+        "tool_output": "price,19.99\n",
+        "workspace_roots": ["/repo"]
+    }"#;
+    let cur_r = normalize_agent_event(Some("cursor"), cursor_read).unwrap();
+    assert_eq!(cur_r.path.as_deref(), Some("cursor.csv"));
+    assert_eq!(cur_r.completed_content.as_deref(), Some("price,19.99\n"));
+    assert_eq!(cur_r.cwd.as_deref(), Some("/repo"));
+    assert!(cur_r.is_value_capture_eligible());
+
+    let cursor_shell = r#"{
+        "hook_event_name": "postToolUse",
+        "tool_name": "Shell",
+        "tool_input": { "command": "cat shell.csv" },
+        "tool_output": "qty,5\n"
+    }"#;
+    let cur_s = normalize_agent_event(Some("cursor"), cursor_shell).unwrap();
+    assert_eq!(cur_s.path.as_deref(), Some("shell.csv"));
+    assert_eq!(cur_s.completed_content.as_deref(), Some("qty,5\n"));
+    assert!(cur_s.is_value_capture_eligible());
+}
+
+#[test]
+fn us3_cline_and_antigravity_dialects_enforce_capture_invariants() {
+    // Cline PostToolUse read_file + toolResult
+    let cline_ok = r#"{
+        "hookName": "PostToolUse",
+        "toolName": "read_file",
+        "toolInput": { "file_path": "src/data.csv" },
+        "toolResult": { "content": "metric,101\n", "success": true },
+        "cwd": "/repo"
+    }"#;
+    let cp = normalize_agent_event(Some("cline"), cline_ok).unwrap();
+    assert_eq!(cp.path.as_deref(), Some("src/data.csv"));
+    assert_eq!(cp.completed_content.as_deref(), Some("metric,101\n"));
+    assert_eq!(cp.phase, rgt::hooks::parser::CapturePhase::After);
+    assert!(cp.is_value_capture_eligible());
+
+    let cline_fail = cline_ok.replace("\"success\": true", "\"success\": false");
+    assert!(!normalize_agent_event(Some("cline"), &cline_fail)
+        .unwrap()
+        .is_value_capture_eligible());
+
+    let cline_cmd = r#"{
+        "hookName": "PostToolUse",
+        "toolName": "execute_command",
+        "toolInput": { "command": "cat cmd.csv" },
+        "toolResult": { "content": "n,5\n", "success": true }
+    }"#;
+    let cc = normalize_agent_event(Some("cline"), cline_cmd).unwrap();
+    assert_eq!(cc.path.as_deref(), Some("cmd.csv"));
+    assert!(cc.is_value_capture_eligible());
+
+    // Antigravity PostToolUse: args-only NEVER becomes value-capture eligible
+    let ag = r#"{
+        "hookEventName": "PostToolUse",
+        "toolCall": { "name": "view_file", "args": { "file_path": "ag.csv" } },
+        "tool_response": { "content": "should_be_ignored,999\n" },
+        "cwd": "/repo"
+    }"#;
+    let ap = normalize_agent_event(Some("antigravity"), ag).unwrap();
+    assert_eq!(ap.path.as_deref(), Some("ag.csv"));
+    assert_eq!(ap.phase, rgt::hooks::parser::CapturePhase::After);
+    assert!(!ap.content_complete);
+    assert!(ap.completed_content.is_none());
+    assert!(!ap.is_value_capture_eligible());
+}

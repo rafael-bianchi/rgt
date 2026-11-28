@@ -121,7 +121,7 @@ const CLAUDE_PATHS: &[ReadPath] = &[
     ReadPath {
         id: "claude-read-post-content",
         tool: "Read",
-        accepted_result_form: "PostToolUse tool_response.content containing the complete decoded file text",
+        accepted_result_form: "PostToolUse tool_response (plain string or structured object) containing the complete decoded file text",
         excluded_result_forms: "PreToolUse; missing content; truncated or filtered content; non-Read tools; a file path without returned text",
         phase: EventPhase::After,
     },
@@ -130,6 +130,132 @@ const CLAUDE_PATHS: &[ReadPath] = &[
         tool: "Bash",
         accepted_result_form: "PostToolUse stdout from a recognized read command whose full text matches the current file snapshot",
         excluded_result_forms: "PreToolUse; non-read commands; missing, truncated, or partial stdout; path without returned text",
+        phase: EventPhase::After,
+    },
+];
+
+const CURSOR_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "cursor-read-tool-output",
+        tool: "Read",
+        accepted_result_form: "postToolUse tool_output containing the complete file text that matches the current snapshot",
+        excluded_result_forms: "preToolUse; write/edit tools; missing, truncated, partial, or mismatched tool_output",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "cursor-shell-read-output",
+        tool: "Shell",
+        accepted_result_form: "postToolUse tool_output from a recognized read command matching the current file snapshot",
+        excluded_result_forms: "preToolUse; non-read commands; missing or partial output",
+        phase: EventPhase::After,
+    },
+];
+
+const COPILOT_CHAT_PATHS: &[ReadPath] = &[ReadPath {
+    id: "copilot-chat-view-result",
+    tool: "view",
+    accepted_result_form: "postToolUse version 1 toolArgs path/command with toolResult.resultType == success and toolResult.textResultForLlm",
+    excluded_result_forms: "failure/error/denied/canceled resultType; write/edit tools; truncated or mismatched content",
+    phase: EventPhase::After,
+}];
+
+const COPILOT_CLI_PATHS: &[ReadPath] = &[ReadPath {
+    id: "copilot-cli-view-result",
+    tool: "view",
+    accepted_result_form: "postToolUse version 1 toolArgs path/command with toolResult.resultType == success and toolResult.textResultForLlm",
+    excluded_result_forms: "failure/error/denied/canceled resultType; write/edit tools; truncated or mismatched content",
+    phase: EventPhase::After,
+}];
+
+const GEMINI_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "gemini-read-file-llm-content",
+        tool: "read_file",
+        accepted_result_form:
+            "AfterTool tool_response.llmContent without error containing the complete file snapshot",
+        excluded_result_forms: "BeforeTool; non-null error; truncated or mismatched content",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "gemini-shell-read-output",
+        tool: "run_shell_command",
+        accepted_result_form:
+            "AfterTool stdout from a recognized read command matching the current file snapshot",
+        excluded_result_forms: "BeforeTool; non-read commands; non-null error; partial output",
+        phase: EventPhase::After,
+    },
+];
+
+const VIBE_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "vibe-read-file-post",
+        tool: "read_file",
+        accepted_result_form:
+            "post_tool tool_response/result containing the complete file snapshot",
+        excluded_result_forms: "pre_tool; write/edit tools; missing or mismatched content",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "vibe-bash-read-post",
+        tool: "bash",
+        accepted_result_form:
+            "post_tool stdout from a recognized read command matching the current file snapshot",
+        excluded_result_forms: "pre_tool; non-read commands; partial or missing stdout",
+        phase: EventPhase::After,
+    },
+];
+
+const PI_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "pi-read-tool-result",
+        tool: "read",
+        accepted_result_form:
+            "tool_result content with isError != true matching the current file snapshot",
+        excluded_result_forms: "isError == true; write/edit tools; missing or mismatched content",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "pi-bash-tool-result",
+        tool: "bash",
+        accepted_result_form:
+            "tool_result stdout from a recognized read command matching the current file snapshot",
+        excluded_result_forms: "isError == true; non-read commands; missing or mismatched output",
+        phase: EventPhase::After,
+    },
+];
+
+const HERMES_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "hermes-read-file-post",
+        tool: "read_file",
+        accepted_result_form:
+            "post_tool_call args path and result text matching the current file snapshot",
+        excluded_result_forms: "error result; write/edit tools; missing or mismatched result",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "hermes-terminal-read-post",
+        tool: "terminal",
+        accepted_result_form:
+            "post_tool_call terminal read command output matching the current file snapshot",
+        excluded_result_forms: "error result; non-read commands; partial output",
+        phase: EventPhase::After,
+    },
+];
+
+const CLINE_PATHS: &[ReadPath] = &[
+    ReadPath {
+        id: "cline-read-file-post",
+        tool: "read_file",
+        accepted_result_form: "PostToolUse toolResult.content with toolResult.success == true matching the current file snapshot",
+        excluded_result_forms: "toolResult.success == false; write/edit tools; missing or mismatched content",
+        phase: EventPhase::After,
+    },
+    ReadPath {
+        id: "cline-execute-command-post",
+        tool: "execute_command",
+        accepted_result_form: "PostToolUse execute_command output from a recognized read command matching the current file snapshot",
+        excluded_result_forms: "toolResult.success == false; non-read commands; partial output",
         phase: EventPhase::After,
     },
 ];
@@ -174,7 +300,7 @@ const SURFACES: &[ClientSurface] = &[
         accepted_names: &["cursor"],
         registration_kind: RegistrationKind::NativeHook,
         capture_tier: CaptureTier::ConfiguredUnverified,
-        read_paths: &[],
+        read_paths: CURSOR_PATHS,
     },
     ClientSurface {
         surface_id: "copilot-chat",
@@ -182,31 +308,31 @@ const SURFACES: &[ClientSurface] = &[
         accepted_names: &["copilot", "copilot-chat"],
         registration_kind: RegistrationKind::NativeHook,
         capture_tier: CaptureTier::ConfiguredUnverified,
-        read_paths: &[],
+        read_paths: COPILOT_CHAT_PATHS,
     },
     ClientSurface {
         surface_id: "copilot-cli",
         canonical_agent: "copilot",
         accepted_names: &["copilot", "copilot-cli"],
-        registration_kind: RegistrationKind::Instruction,
-        capture_tier: CaptureTier::InstructionOnly,
-        read_paths: &[],
+        registration_kind: RegistrationKind::NativeHook,
+        capture_tier: CaptureTier::ConfiguredUnverified,
+        read_paths: COPILOT_CLI_PATHS,
     },
     ClientSurface {
         surface_id: "gemini",
         canonical_agent: "gemini",
         accepted_names: &["gemini"],
         registration_kind: RegistrationKind::NativeHook,
-        capture_tier: CaptureTier::InstructionOnly,
-        read_paths: &[],
+        capture_tier: CaptureTier::ConfiguredUnverified,
+        read_paths: GEMINI_PATHS,
     },
     ClientSurface {
         surface_id: "vibe",
         canonical_agent: "vibe",
         accepted_names: &["vibe"],
         registration_kind: RegistrationKind::NativeHook,
-        capture_tier: CaptureTier::InstructionOnly,
-        read_paths: &[],
+        capture_tier: CaptureTier::ConfiguredUnverified,
+        read_paths: VIBE_PATHS,
     },
     ClientSurface {
         surface_id: "opencode",
@@ -222,7 +348,7 @@ const SURFACES: &[ClientSurface] = &[
         accepted_names: &["pi"],
         registration_kind: RegistrationKind::Plugin,
         capture_tier: CaptureTier::ConfiguredUnverified,
-        read_paths: &[],
+        read_paths: PI_PATHS,
     },
     ClientSurface {
         surface_id: "hermes",
@@ -230,7 +356,7 @@ const SURFACES: &[ClientSurface] = &[
         accepted_names: &["hermes"],
         registration_kind: RegistrationKind::Plugin,
         capture_tier: CaptureTier::ConfiguredUnverified,
-        read_paths: &[],
+        read_paths: HERMES_PATHS,
     },
     ClientSurface {
         surface_id: "codex",
@@ -252,9 +378,9 @@ const SURFACES: &[ClientSurface] = &[
         surface_id: "cline",
         canonical_agent: "cline",
         accepted_names: &["cline"],
-        registration_kind: RegistrationKind::Instruction,
-        capture_tier: CaptureTier::InstructionOnly,
-        read_paths: &[],
+        registration_kind: RegistrationKind::NativeHook,
+        capture_tier: CaptureTier::ConfiguredUnverified,
+        read_paths: CLINE_PATHS,
     },
     ClientSurface {
         surface_id: "roo-code",
@@ -268,7 +394,7 @@ const SURFACES: &[ClientSurface] = &[
         surface_id: "antigravity",
         canonical_agent: "antigravity",
         accepted_names: &["antigravity"],
-        registration_kind: RegistrationKind::Instruction,
+        registration_kind: RegistrationKind::NativeHook,
         capture_tier: CaptureTier::InstructionOnly,
         read_paths: &[],
     },
@@ -490,16 +616,22 @@ fn guidance_candidates(
             user(home.join(".codeium/windsurf/memories/global_rules.md")),
         ],
         "cline" => vec![
-            project(".clinerules"),
-            user(home.join(".cline/rules/rgt.md")),
+            (
+                crate::hooks::paths::cline_guidance_path(home, false),
+                Project,
+            ),
+            user(crate::hooks::paths::cline_guidance_path(home, true)),
         ],
         "roo-code" => vec![
             (crate::hooks::paths::roo_guidance_path(home, false), Project),
             user(crate::hooks::paths::roo_guidance_path(home, true)),
         ],
         "antigravity" => vec![
-            project(".agents/rules/antigravity-rgt-rules.md"),
-            user(home.join(".agents/rules/antigravity-rgt-rules.md")),
+            (
+                crate::hooks::paths::antigravity_guidance_path(home, false),
+                Project,
+            ),
+            user(crate::hooks::paths::antigravity_guidance_path(home, true)),
         ],
         "kilocode" => vec![
             project(".kilocode/rules/rgt-rules.md"),
@@ -531,10 +663,7 @@ fn inspect_surface(
             }
         };
         match inspect_artifact(surface, path, &text) {
-            Ok(Some((mut health, ownership, phases))) => {
-                if surface.surface_id == "hermes" && health == RegistrationHealth::Active {
-                    health = hermes_enablement_health(*scope, home);
-                }
+            Ok(Some((health, ownership, phases))) => {
                 matched.push((path.clone(), *scope, health, ownership, phases));
             }
             Ok(None) => {}
@@ -548,6 +677,22 @@ fn inspect_surface(
         .into_iter()
         .partition(|(_, scope, _, _, _)| *scope == RegistrationScope::Project);
 
+    if surface.surface_id == "cline" && project_matched.is_empty() {
+        let legacy_file = crate::hooks::paths::cline_legacy_project_guidance_path();
+        if legacy_file.is_file()
+            && fs::read_to_string(&legacy_file).is_ok_and(|t| t.contains("## RGT Integration"))
+        {
+            let mut registration = surface.local_registration(
+                &legacy_file,
+                RegistrationScope::Project,
+                true,
+                Ownership::RecognizedLegacyRgt,
+            );
+            registration.health = RegistrationHealth::Obsolete;
+            return registration;
+        }
+    }
+
     let mut effective_matches = if !project_matched.is_empty() {
         if let Some((_, scope)) = &malformed {
             if *scope == RegistrationScope::User {
@@ -560,6 +705,39 @@ fn inspect_surface(
     };
 
     if effective_matches.len() > 1 {
+        let legacy_indices: Vec<usize> = effective_matches
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, health, ownership, _))| {
+                *ownership == Ownership::RecognizedLegacyRgt
+                    || *health == RegistrationHealth::Obsolete
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let active_primary =
+            effective_matches
+                .iter()
+                .enumerate()
+                .find(|(i, (_, _, _, ownership, _))| {
+                    !legacy_indices.contains(i) && *ownership == Ownership::CurrentRgt
+                });
+        if let Some((primary_idx, _)) = active_primary {
+            if legacy_indices.len() + 1 == effective_matches.len() {
+                let (path, scope, _, _, phases) = effective_matches.remove(primary_idx);
+                let health = if surface.surface_id == "hermes"
+                    && hermes_enablement_health(scope, home) == RegistrationHealth::Malformed
+                {
+                    RegistrationHealth::Malformed
+                } else {
+                    RegistrationHealth::Obsolete
+                };
+                let mut registration =
+                    surface.local_registration(path, scope, true, Ownership::RecognizedLegacyRgt);
+                registration.health = health;
+                registration.event_phases = phases;
+                return registration;
+            }
+        }
         let (path, scope, _, _, _) = effective_matches.remove(0);
         let mut registration = surface.local_registration(path, scope, true, Ownership::Ambiguous);
         registration.health = RegistrationHealth::Ambiguous;
@@ -572,7 +750,22 @@ fn inspect_surface(
         registration.event_phases = phases;
         return registration;
     }
-    if let Some((path, scope, health, ownership, phases)) = effective_matches.pop() {
+    if let Some((path, scope, mut health, mut ownership, phases)) = effective_matches.pop() {
+        if surface.surface_id == "hermes" && health == RegistrationHealth::Active {
+            health = hermes_enablement_health(scope, home);
+        }
+        if surface.surface_id == "antigravity"
+            && scope == RegistrationScope::User
+            && health == RegistrationHealth::Active
+        {
+            let legacy_rules = crate::hooks::paths::antigravity_legacy_global_guidance_path(home);
+            if legacy_rules.exists()
+                && fs::read_to_string(&legacy_rules).is_ok_and(|t| t.contains("# RGT Integration"))
+            {
+                health = RegistrationHealth::Obsolete;
+                ownership = Ownership::RecognizedLegacyRgt;
+            }
+        }
         let mut registration = surface.local_registration(path, scope, true, ownership);
         registration.health = health;
         registration.event_phases = phases;
@@ -602,10 +795,51 @@ fn inspect_surface(
 }
 
 fn hermes_enablement_health(scope: RegistrationScope, home: &Path) -> RegistrationHealth {
-    let config_path = match scope {
-        RegistrationScope::Project => PathBuf::from(".hermes/config.toml"),
-        RegistrationScope::User => home.join(".hermes/config.toml"),
+    let base_dir = match scope {
+        RegistrationScope::Project => PathBuf::from(".hermes"),
+        RegistrationScope::User => home.join(".hermes"),
     };
+    let yaml_manifest = base_dir.join("plugins/rgt/plugin.yaml");
+    match fs::read_to_string(&yaml_manifest) {
+        Ok(manifest) => {
+            if manifest.contains("entrypoint: plugin.py")
+                || !manifest.contains("provides_hooks:")
+                || !manifest.contains("post_tool_call")
+            {
+                return RegistrationHealth::Obsolete;
+            }
+        }
+        Err(_) => return RegistrationHealth::Obsolete,
+    }
+    if base_dir.join("plugins/rgt/plugin.py").exists() {
+        return RegistrationHealth::Obsolete;
+    }
+    let legacy_toml = base_dir.join("config.toml");
+    if legacy_toml.exists() {
+        if let Ok(toml_text) = fs::read_to_string(&legacy_toml) {
+            if let Ok(doc) = toml_text.parse::<toml_edit::DocumentMut>() {
+                let has_legacy_rgt = doc
+                    .get("plugins")
+                    .and_then(|p| {
+                        p.as_table()
+                            .and_then(|t| t.get("enabled").and_then(toml_edit::Item::as_array))
+                            .or_else(|| {
+                                p.as_value()
+                                    .and_then(toml_edit::Value::as_inline_table)
+                                    .and_then(|t| {
+                                        t.get("enabled").and_then(toml_edit::Value::as_array)
+                                    })
+                            })
+                    })
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("rgt")));
+                if has_legacy_rgt {
+                    return RegistrationHealth::Obsolete;
+                }
+            }
+        }
+    }
+
+    let config_path = base_dir.join("config.yaml");
     let content = match fs::read_to_string(config_path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -613,36 +847,10 @@ fn hermes_enablement_health(scope: RegistrationScope, home: &Path) -> Registrati
         }
         Err(_) => return RegistrationHealth::Malformed,
     };
-    let doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(_) => return RegistrationHealth::Malformed,
-    };
-    let Some(plugins) = doc.get("plugins") else {
-        return RegistrationHealth::Obsolete;
-    };
-    let enabled = if let Some(table) = plugins.as_table() {
-        table.get("enabled").map(toml_edit::Item::as_array)
-    } else if let Some(inline) = plugins
-        .as_value()
-        .and_then(toml_edit::Value::as_inline_table)
-    {
-        inline.get("enabled").map(toml_edit::Value::as_array)
-    } else {
-        return RegistrationHealth::Malformed;
-    };
-    let Some(enabled) = enabled else {
-        return RegistrationHealth::Obsolete;
-    };
-    let Some(enabled) = enabled else {
-        return RegistrationHealth::Malformed;
-    };
-    if enabled.iter().any(|value| value.as_str().is_none()) {
-        return RegistrationHealth::Malformed;
-    }
-    if enabled.iter().any(|value| value.as_str() == Some("rgt")) {
-        RegistrationHealth::Active
-    } else {
-        RegistrationHealth::Obsolete
+    match crate::hooks::editor::yaml_read_list_values(&content, "plugins", "enabled") {
+        Ok(Some(values)) if values.iter().any(|value| value == "rgt") => RegistrationHealth::Active,
+        Ok(_) => RegistrationHealth::Obsolete,
+        Err(_) => RegistrationHealth::Malformed,
     }
 }
 
@@ -680,13 +888,30 @@ fn inspect_native_hook(
     path: &Path,
     text: &str,
 ) -> Result<Option<(RegistrationHealth, Ownership, Vec<EventPhase>)>, ()> {
+    let is_copilot_rgt_json = matches!(surface.surface_id, "copilot-chat" | "copilot-cli")
+        && path.file_name().and_then(|n| n.to_str()) == Some("rgt.json");
+    let mut copilot_rgt_json_legacy_version = false;
+    let mut copilot_rgt_json_foreign_commands = false;
     let callbacks = if path
         .extension()
         .is_some_and(|extension| extension == "json")
     {
+        if is_copilot_rgt_json {
+            let commands = crate::hooks::editor::jsonc_hook_commands(text).map_err(|_| ())?;
+            if commands
+                .iter()
+                .any(|cmd| !crate::hooks::editor::is_rgt_command(cmd))
+            {
+                copilot_rgt_json_foreign_commands = true;
+            } else if let Ok(false) = crate::hooks::editor::jsonc_copilot_rgt_json_compatible(text)
+            {
+                copilot_rgt_json_legacy_version = true;
+            }
+        }
         let expected_hook_path = match surface.surface_id {
-            "copilot-chat" => "github.copilot.chat.hooks",
-            "claude-code" | "cursor" | "codex" | "windsurf" | "gemini" => "hooks",
+            "claude-code" | "cursor" | "codex" | "windsurf" | "gemini" | "copilot-chat"
+            | "copilot-cli" => "hooks",
+            "antigravity" => "rgt",
             _ => "",
         };
         crate::hooks::editor::jsonc_hook_callbacks(text)
@@ -694,19 +919,35 @@ fn inspect_native_hook(
             .into_iter()
             .map(|callback| {
                 let shape_ok = match surface.surface_id {
-                    "claude-code" | "copilot-chat" | "codex" => {
+                    "claude-code" | "codex" | "gemini" | "antigravity" => {
                         callback.nested_callback_group
                             && callback.callback_type.as_deref() == Some("command")
                     }
-                    "cursor" | "windsurf" | "gemini" => !callback.nested_callback_group,
+                    "copilot-chat" | "copilot-cli" => {
+                        !callback.nested_callback_group
+                            && callback.callback_type.as_deref() == Some("command")
+                    }
+                    "cursor" | "windsurf" => !callback.nested_callback_group,
                     _ => false,
+                };
+                let matcher_ok = match surface.surface_id {
+                    "claude-code" => callback.matcher.as_deref() == Some("Read|Bash"),
+                    "cursor" => callback.matcher.as_deref() == Some("Shell|Read"),
+                    "gemini" => callback.matcher.as_deref() == Some("read_file|run_shell_command"),
+                    "antigravity" => {
+                        callback.matcher.as_deref() == Some("view_file|read_file|run_command")
+                    }
+                    _ => true,
                 };
                 NativeHookCallback {
                     event: callback.event,
                     command: callback.command,
                     group_valid: callback.hook_path == expected_hook_path
                         && callback.callback_count == 1
-                        && shape_ok,
+                        && shape_ok
+                        && matcher_ok,
+                    legacy_location: surface.surface_id == "copilot-chat"
+                        && callback.hook_path == "github.copilot.chat.hooks",
                 }
             })
             .collect::<Vec<_>>()
@@ -726,11 +967,46 @@ fn inspect_native_hook(
                         event: "PostToolUse".to_string(),
                         command: command.to_string(),
                         group_valid: true,
+                        legacy_location: true,
                     }]
                 })
                 .unwrap_or_default(),
             "vibe" => {
                 let mut callbacks = Vec::new();
+                if let Some(entries) = doc
+                    .get("hooks")
+                    .and_then(toml_edit::Item::as_array_of_tables)
+                {
+                    for table in entries {
+                        if let (Some(kind), Some(command)) = (
+                            table.get("type").and_then(toml_edit::Item::as_str),
+                            table.get("command").and_then(toml_edit::Item::as_str),
+                        ) {
+                            callbacks.push(NativeHookCallback {
+                                event: kind.to_string(),
+                                command: command.to_string(),
+                                group_valid: true,
+                                legacy_location: false,
+                            });
+                        }
+                    }
+                } else if let Some(entries) = doc.get("hooks").and_then(toml_edit::Item::as_array) {
+                    for value in entries {
+                        if let Some(table) = value.as_inline_table() {
+                            if let (Some(kind), Some(command)) = (
+                                table.get("type").and_then(toml_edit::Value::as_str),
+                                table.get("command").and_then(toml_edit::Value::as_str),
+                            ) {
+                                callbacks.push(NativeHookCallback {
+                                    event: kind.to_string(),
+                                    command: command.to_string(),
+                                    group_valid: true,
+                                    legacy_location: false,
+                                });
+                            }
+                        }
+                    }
+                }
                 for event_name in ["pre_tool", "post_tool"] {
                     if let Some(entries) = doc.get(event_name) {
                         if let Some(tables) = entries.as_array_of_tables() {
@@ -740,6 +1016,8 @@ fn inspect_native_hook(
                                         event: event_name.to_string(),
                                         command: command.to_string(),
                                         group_valid: true,
+                                        legacy_location: event_name == "pre_tool"
+                                            || path.ends_with("config.toml"),
                                     },
                                 )
                             }));
@@ -753,6 +1031,8 @@ fn inspect_native_hook(
                                         event: event_name.to_string(),
                                         command: command.to_string(),
                                         group_valid: true,
+                                        legacy_location: event_name == "pre_tool"
+                                            || path.ends_with("config.toml"),
                                     })
                             }));
                         }
@@ -767,6 +1047,8 @@ fn inspect_native_hook(
                                 event: event_name.to_string(),
                                 command: cmd.to_string(),
                                 group_valid: true,
+                                legacy_location: event_name == "pre_tool"
+                                    || path.ends_with("config.toml"),
                             });
                         }
                     }
@@ -776,12 +1058,22 @@ fn inspect_native_hook(
             _ => Vec::new(),
         }
     } else {
+        if surface.surface_id == "cline" {
+            return inspect_cline_script(path, text);
+        }
         Vec::new()
     };
     let rgt_commands: Vec<_> = callbacks
         .iter()
         .filter(|callback| crate::hooks::editor::is_rgt_command(&callback.command))
         .collect();
+    if copilot_rgt_json_foreign_commands && rgt_commands.is_empty() {
+        return Ok(Some((
+            RegistrationHealth::Ambiguous,
+            Ownership::Ambiguous,
+            Vec::new(),
+        )));
+    }
     if rgt_commands.is_empty() {
         return Ok(None);
     }
@@ -791,21 +1083,30 @@ fn inspect_native_hook(
     let mut matching_pre = 0;
     let mut current_marker = true;
     let mut wrong_identity = false;
+    let mut legacy_entry = copilot_rgt_json_legacy_version;
     let mut resolvable = true;
     for callback in rgt_commands {
+        if callback.legacy_location {
+            legacy_entry = true;
+        }
         let identity = crate::hooks::editor::rgt_hook_identity(&callback.command);
         if let Some((agent, event)) = identity {
             if agent != surface.canonical_agent {
                 wrong_identity = true;
             } else {
                 if !callback.group_valid {
-                    wrong_identity = true;
+                    legacy_entry = true;
                 }
                 match expected_host_phase(surface.surface_id, &callback.event) {
                     Some((phase, expected_event)) if event == expected_event => {
                         match phase {
                             EventPhase::After => matching_post += 1,
-                            EventPhase::Before => matching_pre += 1,
+                            EventPhase::Before => {
+                                matching_pre += 1;
+                                if matches!(surface.surface_id, "claude-code" | "cursor" | "vibe") {
+                                    legacy_entry = true;
+                                }
+                            }
                         }
                         if !phases.contains(&phase) {
                             phases.push(phase);
@@ -828,19 +1129,18 @@ fn inspect_native_hook(
         }
     }
     let has_duplicate = matching_post > 1 || matching_pre > 1;
-    let required_hook_present =
-        matching_post == 1 || (surface.surface_id == "vibe" && matching_pre == 1);
-    if has_duplicate {
+    let required_hook_present = matching_post == 1 && matching_pre == 0;
+    if has_duplicate || copilot_rgt_json_foreign_commands {
         return Ok(Some((
             RegistrationHealth::Ambiguous,
             Ownership::Ambiguous,
             phases,
         )));
     }
-    if wrong_identity || !required_hook_present || !resolvable || !current_marker {
+    if wrong_identity || legacy_entry || !required_hook_present || !resolvable || !current_marker {
         return Ok(Some((
             RegistrationHealth::Obsolete,
-            if current_marker {
+            if current_marker && !legacy_entry {
                 Ownership::CurrentRgt
             } else {
                 Ownership::RecognizedLegacyRgt
@@ -855,23 +1155,79 @@ fn inspect_native_hook(
     )))
 }
 
+fn inspect_cline_script(
+    #[cfg_attr(not(unix), allow(unused_variables))] path: &Path,
+    text: &str,
+) -> Result<Option<(RegistrationHealth, Ownership, Vec<EventPhase>)>, ()> {
+    let current_marker = text.contains("RGT-managed integration.");
+    let invokes_cline = text.contains("hook post --agent cline --rgt-managed");
+    if !current_marker && !invokes_cline {
+        return Ok(None);
+    }
+    let exe = text.lines().find_map(|line| {
+        let t = line.trim();
+        t.strip_prefix("_rgt_bin=")
+            .or_else(|| t.strip_prefix("$p.StartInfo.FileName = "))
+            .map(|raw| {
+                raw.trim()
+                    .trim_matches('\'')
+                    .replace("'\"'\"'", "'")
+                    .replace("''", "'")
+            })
+    });
+    let resolvable = exe.as_deref().is_some_and(local_executable_resolvable);
+    #[cfg(unix)]
+    let executable_ok = {
+        use std::os::unix::fs::PermissionsExt;
+        path.extension().and_then(|e| e.to_str()) == Some("ps1")
+            || fs::metadata(path)
+                .map(|m| (m.permissions().mode() & 0o111) != 0)
+                .unwrap_or(false)
+    };
+    #[cfg(not(unix))]
+    let executable_ok = true;
+
+    let active = current_marker && invokes_cline && resolvable && executable_ok;
+    let ownership = if current_marker {
+        Ownership::CurrentRgt
+    } else {
+        Ownership::RecognizedLegacyRgt
+    };
+    Ok(Some((
+        if active {
+            RegistrationHealth::Active
+        } else {
+            RegistrationHealth::Obsolete
+        },
+        ownership,
+        if invokes_cline {
+            vec![EventPhase::After]
+        } else {
+            Vec::new()
+        },
+    )))
+}
+
 #[derive(Debug)]
 struct NativeHookCallback {
     event: String,
     command: String,
     group_valid: bool,
+    legacy_location: bool,
 }
 
 fn expected_host_phase(surface: &str, event: &str) -> Option<(EventPhase, &'static str)> {
     match (surface, event) {
         ("claude-code", "PostToolUse")
-        | ("copilot-chat", "PostToolUse")
+        | ("copilot-chat", "PostToolUse" | "postToolUse")
+        | ("copilot-cli", "postToolUse")
         | ("codex", "PostToolUse")
         | ("gemini", "PostToolUse" | "AfterTool") => Some((EventPhase::After, "post")),
         ("claude-code", "PreToolUse") => Some((EventPhase::Before, "pre")),
         ("cursor", "postToolUse") => Some((EventPhase::After, "post")),
         ("cursor", "preToolUse") => Some((EventPhase::Before, "pre")),
         ("windsurf", "post_read_code") => Some((EventPhase::After, "post")),
+        ("antigravity", "PostToolUse") => Some((EventPhase::After, "post")),
         ("vibe", "pre_tool") => Some((EventPhase::Before, "pre")),
         ("vibe", "post_tool") => Some((EventPhase::After, "post")),
         _ => None,
@@ -890,20 +1246,31 @@ fn inspect_plugin(
         "hermes" => "\"hook\", \"post\", \"--agent\", \"hermes\", \"--rgt-managed\"",
         _ => return Ok(None),
     };
-    let entrypoint_matches = match surface.surface_id {
-        "opencode" => {
+    let (entrypoint_matches, legacy_entrypoint) = match surface.surface_id {
+        "opencode" => (
             text.contains("export const RgtPlugin = async")
                 && text.contains("\"tool.execute.after\": async (input, output)")
-                && text.contains("spawnSync(")
-        }
+                && text.contains("spawnSync("),
+            false,
+        ),
         "pi" => {
-            text.contains("export async function onToolCall(input)") && text.contains("spawnSync(")
+            let modern = text.contains("export default function (pi)")
+                && text.contains("pi.on(\"tool_result\"")
+                && text.contains("spawnSync(");
+            let legacy = text.contains("export async function onToolCall(input)")
+                && text.contains("spawnSync(");
+            (modern || legacy, legacy && !modern)
         }
         "hermes" => {
-            text.contains("def post_tool_call(args):\n    _capture(args)")
+            let modern = text.contains("def register(ctx):")
+                && text.contains("post_tool_call")
                 && text.contains("subprocess.run(")
+                && path.file_name().and_then(|n| n.to_str()) == Some("__init__.py");
+            let legacy =
+                text.contains("def post_tool_call(args):") && text.contains("subprocess.run(");
+            (modern || legacy, legacy && !modern)
         }
-        _ => false,
+        _ => (false, false),
     };
     let argument_shape_matches = text.contains(expected_args);
     let executable = if entrypoint_matches && argument_shape_matches {
@@ -921,11 +1288,12 @@ fn inspect_plugin(
         .as_deref()
         .is_some_and(local_executable_resolvable);
     let active = current_marker
+        && !legacy_entrypoint
         && recognized_invocation
         && executable_resolvable
         && plugin_expected_callback_is_after(surface.surface_id)
         && !(surface.surface_id == "opencode" && path.ends_with(".opencode/plugin/rgt.ts"));
-    let ownership = if current_marker {
+    let ownership = if current_marker && !legacy_entrypoint {
         Ownership::CurrentRgt
     } else {
         Ownership::RecognizedLegacyRgt
@@ -1017,12 +1385,14 @@ fn artifact_candidates(
             user(home.join(".cursor/hooks.json")),
         ],
         "copilot-chat" => vec![
+            (crate::hooks::paths::copilot_workspace_hooks_json(), Project),
             project(".vscode/settings.json"),
             user(crate::hooks::paths::copilot_user_settings(config_dir)),
         ],
-        "copilot-cli" => vec![user(
-            crate::hooks::paths::copilot_cli_config_dir(home, config_dir).join("AGENTS.md"),
-        )],
+        "copilot-cli" => vec![
+            (crate::hooks::paths::copilot_workspace_hooks_json(), Project),
+            user(crate::hooks::paths::copilot_cli_hooks_json(home)),
+        ],
         "gemini" => vec![
             project(".gemini/settings.json"),
             project(".gemini/hooks.toml"),
@@ -1030,10 +1400,10 @@ fn artifact_candidates(
             user(home.join(".gemini/hooks.toml")),
         ],
         "vibe" => vec![
-            project(".vibe/config.toml"),
             project(".vibe/hooks.toml"),
-            user(home.join(".vibe/config.toml")),
+            project(".vibe/config.toml"),
             user(home.join(".vibe/hooks.toml")),
+            user(home.join(".vibe/config.toml")),
         ],
         "opencode" => vec![
             project(".opencode/plugins/rgt.ts"),
@@ -1045,10 +1415,10 @@ fn artifact_candidates(
             user(home.join(".pi/agent/extensions/rgt.ts")),
         ],
         "hermes" => vec![
+            project(".hermes/plugins/rgt/__init__.py"),
             project(".hermes/plugins/rgt/plugin.py"),
-            project(".hermes/plugins/rgt/plugin.yaml"),
+            user(home.join(".hermes/plugins/rgt/__init__.py")),
             user(home.join(".hermes/plugins/rgt/plugin.py")),
-            user(home.join(".hermes/plugins/rgt/plugin.yaml")),
         ],
         "codex" => vec![
             (crate::hooks::paths::codex_hooks_json(home, false), Project),
@@ -1056,16 +1426,19 @@ fn artifact_candidates(
         ],
         "windsurf" => windsurf_candidates(home),
         "cline" => vec![
-            project(".clinerules"),
-            user(home.join(".cline/rules/rgt.md")),
+            (crate::hooks::paths::cline_hook_path(home, false), Project),
+            user(crate::hooks::paths::cline_hook_path(home, true)),
         ],
         "roo-code" => vec![
             (crate::hooks::paths::roo_guidance_path(home, false), Project),
             user(crate::hooks::paths::roo_guidance_path(home, true)),
         ],
         "antigravity" => vec![
-            project(".agents/rules/antigravity-rgt-rules.md"),
-            user(home.join(".agents/rules/antigravity-rgt-rules.md")),
+            (
+                crate::hooks::paths::antigravity_hooks_json(home, false),
+                Project,
+            ),
+            user(crate::hooks::paths::antigravity_hooks_json(home, true)),
         ],
         "kilocode" => vec![
             project(".kilocode/rules/rgt-rules.md"),

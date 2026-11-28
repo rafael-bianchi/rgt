@@ -176,6 +176,9 @@ fn print_client_notice(agent: &str) {
         "windsurf" => println!(
             "    Windsurf hooks are disabled in Restricted Mode. RGT uses `.windsurf/hooks.json` by default; `.devin/hooks.json` is supported as a legacy fallback."
         ),
+        "antigravity" => println!(
+            "    Antigravity `PostToolUse` hooks do not expose completed file text; record values manually with `rgt record <file>`."
+        ),
         _ => {}
     }
 }

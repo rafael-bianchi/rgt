@@ -62,23 +62,16 @@ mod tests {
         let settings = read_json(&dir.path().join(".claude").join("settings.json"));
         let hooks = &settings["hooks"];
         assert!(hooks.get("PostToolUse").is_some());
-        assert!(hooks.get("PreToolUse").is_some());
+        assert!(hooks.get("PreToolUse").is_none());
 
         let post = &hooks["PostToolUse"][0];
-        assert_eq!(post["matcher"].as_str().unwrap(), "Read|Edit|Write|Bash");
+        assert_eq!(post["matcher"].as_str().unwrap(), "Read|Bash");
         let post_hooks = post["hooks"].as_array().unwrap();
         assert_eq!(post_hooks[0]["type"].as_str().unwrap(), "command");
         let post_cmd = inspect_command_text(post_hooks[0]["command"].as_str().unwrap());
         assert!(post_cmd.contains("hook post --agent claude-code --rgt-managed"));
         assert!(post_cmd.contains("sleep 0.8") || post_cmd.contains("ElapsedMilliseconds -lt 800"));
         assert!(!post_cmd.starts_with("rgt "), "must not use bare rgt");
-
-        let pre = &hooks["PreToolUse"][0];
-        assert_eq!(pre["matcher"].as_str().unwrap(), "Read|Edit|Write|Bash");
-        let pre_hooks = pre["hooks"].as_array().unwrap();
-        let pre_cmd = inspect_command_text(pre_hooks[0]["command"].as_str().unwrap());
-        assert!(pre_cmd.contains("hook pre --agent claude-code --rgt-managed"));
-        assert!(pre_cmd.contains("sleep 0.8") || pre_cmd.contains("ElapsedMilliseconds -lt 800"));
 
         // Old hooks.json must NOT exist
         assert!(!dir.path().join(".claude").join("hooks.json").exists());
@@ -95,18 +88,13 @@ mod tests {
 
         let hooks = read_json(&dir.path().join(".cursor").join("hooks.json"));
         assert_eq!(hooks["version"].as_i64().unwrap(), 1);
-
-        let pre = &hooks["hooks"]["preToolUse"][0];
-        let pre_cmd = inspect_command_text(pre["command"].as_str().unwrap());
-        assert!(pre_cmd.contains("hook pre --agent cursor --rgt-managed"));
-        assert!(pre_cmd.contains("sleep 0.8") || pre_cmd.contains("ElapsedMilliseconds -lt 800"));
-        assert_eq!(pre["matcher"].as_str().unwrap(), "Shell");
+        assert!(hooks["hooks"].get("preToolUse").is_none());
 
         let post = &hooks["hooks"]["postToolUse"][0];
         let post_cmd = inspect_command_text(post["command"].as_str().unwrap());
         assert!(post_cmd.contains("hook post --agent cursor --rgt-managed"));
         assert!(post_cmd.contains("sleep 0.8") || post_cmd.contains("ElapsedMilliseconds -lt 800"));
-        assert_eq!(post["matcher"].as_str().unwrap(), "Shell");
+        assert_eq!(post["matcher"].as_str().unwrap(), "Shell|Read");
     }
 
     #[test]
@@ -241,7 +229,8 @@ mod tests {
         let _guard = set_cwd(dir.path());
         let config_dir = dir.path().join("config");
 
-        let rules = dir.path().join(".clinerules");
+        let rules = dir.path().join(".clinerules/rgt.md");
+        std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
         std::fs::write(
             &rules,
             "# My project rules\n## RGT Integration\nOLD\n<!-- /RGT Integration -->\n# My personal notes\nkeep me\n",
@@ -344,7 +333,11 @@ mod tests {
 
         let config = dir.path().join(".hermes").join("config.toml");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-        std::fs::write(&config, "# keep\n[plugins]\nenabled = [ \"git\", ]\n").unwrap();
+        std::fs::write(
+            &config,
+            "# keep\n[plugins]\nenabled = [ \"git\", \"rgt\", ]\n",
+        )
+        .unwrap();
 
         let report = detect_and_configure_hooks_with_config(
             dir.path(),
@@ -361,8 +354,11 @@ mod tests {
         let doc: toml_edit::DocumentMut = content.parse().expect("must remain valid TOML");
         let enabled = doc["plugins"]["enabled"].as_array().unwrap();
         let vals: Vec<&str> = enabled.iter().filter_map(|v| v.as_str()).collect();
-        assert!(vals.contains(&"rgt"), "rgt enabled: {:?}", vals);
+        assert!(!vals.contains(&"rgt"), "legacy rgt stripped: {:?}", vals);
         assert!(vals.contains(&"git"));
+
+        let yaml = std::fs::read_to_string(dir.path().join(".hermes/config.yaml")).unwrap();
+        assert!(yaml.contains("rgt"));
 
         // Re-run: idempotent.
         let report2 = detect_and_configure_hooks_with_config(
@@ -389,9 +385,9 @@ mod tests {
             let executable = std::env::current_exe().unwrap();
             rgt::store::DbStore::open_in_project(dir.path()).unwrap();
             let config = if global {
-                home.join(".hermes/config.toml")
+                home.join(".hermes/config.yaml")
             } else {
-                dir.path().join(".hermes/config.toml")
+                dir.path().join(".hermes/config.yaml")
             };
             let install = || {
                 detect_and_configure_hooks_with_config_and_exe(
@@ -426,8 +422,7 @@ mod tests {
             };
 
             assert_eq!(configured(&install()), vec!["hermes".to_string()]);
-            let current =
-                "# user comment\nplugins = { enabled = [\"other\", \"rgt\"], theme = \"dark\" }\n";
+            let current = "# user comment\nplugins:\n  enabled: [other, rgt]\n  theme: dark\n";
             std::fs::write(&config, current).unwrap();
             assert_eq!(health(), RegistrationHealth::Active);
             let (code, output) = doctor();
@@ -438,7 +433,7 @@ mod tests {
             assert_eq!(skipped(&install()), vec!["hermes".to_string()]);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), current);
 
-            let missing = "# user comment\nplugins = { enabled = [\"other\"], theme = \"dark\" }\n";
+            let missing = "# user comment\nplugins:\n  enabled: [other]\n  theme: dark\n";
             std::fs::write(&config, missing).unwrap();
             assert_eq!(health(), RegistrationHealth::Obsolete);
             assert_eq!(configured(&install()), vec!["hermes".to_string()]);
@@ -448,22 +443,14 @@ mod tests {
             );
             let updated = std::fs::read_to_string(&config).unwrap();
             assert!(updated.contains("# user comment"));
-            let doc: toml_edit::DocumentMut = updated.parse().unwrap();
-            let inline = doc["plugins"]
-                .as_value()
-                .unwrap()
-                .as_inline_table()
-                .unwrap();
-            assert_eq!(
-                inline.get("theme").and_then(toml_edit::Value::as_str),
-                Some("dark")
-            );
+            assert!(updated.contains("rgt"));
+            assert!(updated.contains("theme: dark"));
             assert_eq!(health(), RegistrationHealth::Active);
             assert_eq!(doctor().0, Some(0));
             assert_eq!(skipped(&install()), vec!["hermes".to_string()]);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), updated);
 
-            let malformed = "# user comment\nplugins = { enabled = [\"rgt\", 42] }\n";
+            let malformed = "# user comment\nplugins:\n  enabled: [\n";
             std::fs::write(&config, malformed).unwrap();
             assert_eq!(health(), RegistrationHealth::Malformed);
             let (code, output) = doctor();
@@ -478,28 +465,28 @@ mod tests {
             let expected_artifact = if global {
                 config.as_path()
             } else {
-                Path::new(".hermes/config.toml")
+                Path::new(".hermes/config.yaml")
             };
             assert!(
                 report.outcomes.iter().any(|outcome| matches!(
                     outcome,
-                    AgentOutcome::Conflict { agent, artifact, reason, .. }
-                        if agent == "hermes"
-                            && artifact.as_deref() == Some(expected_artifact)
-                            && reason.contains("enabled")
+                    AgentOutcome::Failed { agent, artifact, .. }
+                        | AgentOutcome::Conflict { agent, artifact, .. }
+                        if agent == "hermes" && artifact.as_deref() == Some(expected_artifact)
                 )),
                 "{report:?}"
             );
             assert_eq!(std::fs::read_to_string(&config).unwrap(), malformed);
 
-            let wrong_shape = "# user comment\nplugins = { enabled = \"rgt\" }\n";
+            let wrong_shape = "# user comment\nplugins:\n  enabled: \"rgt\"\n";
             std::fs::write(&config, wrong_shape).unwrap();
             assert_eq!(health(), RegistrationHealth::Malformed);
             let report = install();
             assert!(
                 report.outcomes.iter().any(|outcome| matches!(
                     outcome,
-                    AgentOutcome::Conflict { agent, reason, .. }
+                    AgentOutcome::Failed { agent, reason, .. }
+                        | AgentOutcome::Conflict { agent, reason, .. }
                         if agent == "hermes" && reason.contains("enabled")
                 )),
                 "{report:?}"
@@ -998,5 +985,215 @@ mod tests {
                 "{expected}"
             );
         }
+    }
+
+    #[test]
+    fn us4_nine_modernized_agents_migrate_legacy_configs_with_backups_and_idempotency() {
+        let dir = tempdir().unwrap();
+        let _guard = set_cwd(dir.path());
+        let home = dir.path().join("home");
+        let config_dir = dir.path().join("config");
+        let executable = std::env::current_exe().unwrap();
+
+        // Seed legacy RGT artifacts + unrelated user data for all 9 modernized agents:
+        // 1. claude-code (PreToolUse + Read|Edit|Write|Bash + user setting)
+        let claude = dir.path().join(".claude/settings.json");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(
+            &claude,
+            r#"{
+  "permissions": { "allow": ["Read"] },
+  "hooks": {
+    "PreToolUse": [{ "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": "\"/old/rgt\" hook pre --agent claude-code --rgt-managed" }] }],
+    "PostToolUse": [{ "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": "\"/old/rgt\" hook post --agent claude-code --rgt-managed" }] }]
+  }
+}"#,
+        )
+        .unwrap();
+
+        // 2. cursor (preToolUse + Shell matcher + user hook)
+        let cursor = dir.path().join(".cursor/hooks.json");
+        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cursor,
+            r#"{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [{ "matcher": "Shell", "command": "\"/old/rgt\" hook pre --agent cursor --rgt-managed" }],
+    "postToolUse": [
+      { "matcher": "Bash", "command": "echo keep-user" },
+      { "matcher": "Shell", "command": "\"/old/rgt\" hook post --agent cursor --rgt-managed" }
+    ]
+  }
+}"#,
+        )
+        .unwrap();
+
+        // 3. copilot (legacy .vscode/settings.json github.copilot.chat.hooks + user setting)
+        let vscode = dir.path().join(".vscode/settings.json");
+        std::fs::create_dir_all(vscode.parent().unwrap()).unwrap();
+        std::fs::write(
+            &vscode,
+            r#"{
+  "editor.tabSize": 2,
+  "github.copilot.chat.hooks": {
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "\"/old/rgt\" hook post --agent copilot --rgt-managed" }] }]
+  }
+}"#,
+        )
+        .unwrap();
+
+        // 4. gemini (legacy .gemini/hooks.toml + user setting)
+        let gemini_toml = dir.path().join(".gemini/hooks.toml");
+        std::fs::create_dir_all(gemini_toml.parent().unwrap()).unwrap();
+        std::fs::write(
+            &gemini_toml,
+            "[PostToolUse]\ncommand = \"\\\"/old/rgt\\\" hook post --agent gemini --rgt-managed\"\n[custom]\nkeep = true\n",
+        )
+        .unwrap();
+
+        // 5. vibe (legacy .vibe/config.toml pre_tool + user model)
+        let vibe_cfg = dir.path().join(".vibe/config.toml");
+        std::fs::create_dir_all(vibe_cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &vibe_cfg,
+            "model = \"devstral\"\n[[pre_tool]]\nmatch = \"bash\"\ncommand = \"\\\"/old/rgt\\\" hook pre --agent vibe --rgt-managed\"\nstrict = false\n",
+        )
+        .unwrap();
+
+        // 6. pi (legacy export const extension)
+        let pi_ext = dir.path().join(".pi/extensions/rgt.ts");
+        std::fs::create_dir_all(pi_ext.parent().unwrap()).unwrap();
+        std::fs::write(
+            &pi_ext,
+            "// RGT-managed integration. rgt init may safely replace this file.\nexport const extension = { name: \"rgt\" };\n",
+        )
+        .unwrap();
+
+        // 7. hermes (legacy plugin.py + config.toml with user plugin)
+        let hermes_py = dir.path().join(".hermes/plugins/rgt/plugin.py");
+        std::fs::create_dir_all(hermes_py.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hermes_py,
+            "# RGT-managed integration. rgt init may safely replace this file.\ndef post_tool_call(args):\n    pass\n",
+        )
+        .unwrap();
+        let hermes_toml = dir.path().join(".hermes/config.toml");
+        std::fs::write(&hermes_toml, "[plugins]\nenabled = [\"git\", \"rgt\"]\n").unwrap();
+
+        // 8. cline (RGT-only legacy .clinerules file)
+        let cline_legacy = dir.path().join(".clinerules");
+        std::fs::write(
+            &cline_legacy,
+            "## RGT Integration\nold\n<!-- /RGT Integration -->\n",
+        )
+        .unwrap();
+
+        // 9. antigravity (global legacy ~/.agents/rules/antigravity-rgt-rules.md with user text)
+        let ag_legacy = home.join(".agents/rules/antigravity-rgt-rules.md");
+        std::fs::create_dir_all(ag_legacy.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ag_legacy,
+            "# User rules\nkeep me\n# RGT Integration\nold ag\n<!-- /RGT Integration -->\n",
+        )
+        .unwrap();
+
+        for agent in [
+            "claude-code",
+            "cursor",
+            "copilot",
+            "gemini",
+            "vibe",
+            "pi",
+            "hermes",
+            "cline",
+        ] {
+            let first = detect_and_configure_hooks_with_config_and_exe(
+                &home,
+                &config_dir,
+                false,
+                false,
+                Some(agent),
+                &executable,
+            )
+            .unwrap();
+            assert!(
+                configured(&first).contains(&agent.to_string()),
+                "{agent} first run failed: {:?}",
+                first.outcomes
+            );
+            let second = detect_and_configure_hooks_with_config_and_exe(
+                &home,
+                &config_dir,
+                false,
+                false,
+                Some(agent),
+                &executable,
+            )
+            .unwrap();
+            assert_eq!(
+                skipped(&second),
+                vec![agent.to_string()],
+                "{agent} must be idempotent"
+            );
+        }
+
+        let ag_first = detect_and_configure_hooks_with_config_and_exe(
+            &home,
+            &config_dir,
+            true,
+            false,
+            Some("antigravity"),
+            &executable,
+        )
+        .unwrap();
+        assert!(configured(&ag_first).contains(&"antigravity".to_string()));
+        let ag_second = detect_and_configure_hooks_with_config_and_exe(
+            &home,
+            &config_dir,
+            true,
+            false,
+            Some("antigravity"),
+            &executable,
+        )
+        .unwrap();
+        assert_eq!(skipped(&ag_second), vec!["antigravity".to_string()]);
+
+        // Verify user settings survived across all shared files and .rgt.bak backups exist
+        assert!(std::fs::read_to_string(&claude)
+            .unwrap()
+            .contains("\"permissions\""));
+        assert!(claude.with_file_name("settings.json.rgt.bak").exists());
+        assert!(std::fs::read_to_string(&cursor)
+            .unwrap()
+            .contains("echo keep-user"));
+        assert!(cursor.with_file_name("hooks.json.rgt.bak").exists());
+        let vscode_after = std::fs::read_to_string(&vscode).unwrap();
+        assert!(vscode_after.contains("\"editor.tabSize\": 2"));
+        assert!(!vscode_after.contains("github.copilot.chat.hooks"));
+        assert!(vscode.with_file_name("settings.json.rgt.bak").exists());
+        assert!(std::fs::read_to_string(&gemini_toml)
+            .unwrap()
+            .contains("[custom]"));
+        assert!(gemini_toml.with_file_name("hooks.toml.rgt.bak").exists());
+        assert!(std::fs::read_to_string(&vibe_cfg)
+            .unwrap()
+            .contains("model = \"devstral\""));
+        assert!(vibe_cfg.with_file_name("config.toml.rgt.bak").exists());
+        assert!(pi_ext.with_file_name("rgt.ts.rgt.bak").exists());
+        assert!(!hermes_py.exists());
+        assert!(hermes_py.with_file_name("plugin.py.rgt.bak").exists());
+        assert!(std::fs::read_to_string(&hermes_toml)
+            .unwrap()
+            .contains("\"git\""));
+        assert!(hermes_toml.with_file_name("config.toml.rgt.bak").exists());
+        assert!(cline_legacy.is_dir());
+        assert!(dir.path().join(".clinerules.rgt.bak").exists());
+        let ag_legacy_after = std::fs::read_to_string(&ag_legacy).unwrap();
+        assert!(ag_legacy_after.contains("# User rules\nkeep me"));
+        assert!(!ag_legacy_after.contains("# RGT Integration"));
+        assert!(ag_legacy
+            .with_file_name("antigravity-rgt-rules.md.rgt.bak")
+            .exists());
     }
 }

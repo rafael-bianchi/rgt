@@ -31,17 +31,29 @@ pub const VALUE_LIMIT: usize = 10_000;
 /// no stdout, except the Claude Code `additionalContext` injection which is
 /// additive.
 pub fn handle_passive_hook_event(event_type: &str, agent: Option<&str>) -> io::Result<()> {
-    if !event_type.eq_ignore_ascii_case("post") {
-        return Ok(());
-    }
     let canonical_agent = match agent {
         None => Some("claude-code".to_string()),
         Some(name) => crate::hooks::installer::resolve_agent_name(name),
     };
+    let result = handle_passive_hook_event_inner(event_type, canonical_agent.as_deref());
+    if event_type.eq_ignore_ascii_case("post") && canonical_agent.as_deref() == Some("antigravity")
+    {
+        println!("{{}}");
+    }
+    result
+}
+
+fn handle_passive_hook_event_inner(
+    event_type: &str,
+    canonical_agent: Option<&str>,
+) -> io::Result<()> {
+    if !event_type.eq_ignore_ascii_case("post") {
+        return Ok(());
+    }
     let Some(canonical_agent) = canonical_agent else {
         return Ok(()); // Unknown dialects remain fail-open and carry no attribution.
     };
-    if !crate::hooks::installer::is_capture_capable_agent(&canonical_agent) {
+    if !crate::hooks::installer::is_capture_capable_agent(canonical_agent) {
         return Ok(()); // Rules-only agents have no event capture path.
     }
 
@@ -58,7 +70,7 @@ pub fn handle_passive_hook_event(event_type: &str, agent: Option<&str>) -> io::R
     };
 
     let capture = match crate::hooks::parser::normalize_agent_event_with_phase(
-        Some(&canonical_agent),
+        Some(canonical_agent),
         &stdin_str,
         default_phase,
     ) {
@@ -73,7 +85,7 @@ pub fn handle_passive_hook_event(event_type: &str, agent: Option<&str>) -> io::R
     // PDF envelope: decode, extract locally, record, and (claude-code only)
     // inject the extracted text back via PostToolUse additionalContext.
     if let Some(base64_str) = capture.pdf_base64.as_deref() {
-        return handle_pdf_capture(event_type, Some(&canonical_agent), &capture, base64_str);
+        return handle_pdf_capture(event_type, Some(canonical_agent), &capture, base64_str);
     }
 
     let (Some(raw_path), Some(content)) = (
@@ -152,7 +164,7 @@ pub fn handle_passive_hook_event(event_type: &str, agent: Option<&str>) -> io::R
         &meta,
         &hash,
         &extraction.values,
-        Some(&canonical_agent),
+        Some(canonical_agent),
     )
     .is_err()
     {
