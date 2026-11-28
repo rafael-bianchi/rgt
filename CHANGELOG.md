@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.9.0](https://github.com/rafael-bianchi/rgt/compare/v0.8.1...v0.9.0) (2026-11-28)
+
+
+### Features
+
+* **hooks:** modernize agent hook contracts, migrations, diagnostics, and docs ([3b60fa0](https://github.com/rafael-bianchi/rgt/commit/3b60fa0c4948ea461140c3e8b9fa89ad7281b434))
+* **hooks:** modernize agent hook contracts, migrations, diagnostics, and docs ([ab69fd0](https://github.com/rafael-bianchi/rgt/commit/ab69fd010cd2b5b4556447f556a81214bdc0fb57))
+
+
+### Bug Fixes
+
+* **export:** reserve startup headroom in Turtle command deadline ([44aa532](https://github.com/rafael-bianchi/rgt/commit/44aa532aa39fe2bf5b400bb718c673e8c26f5ea6))
+* **export:** reserve startup headroom in Turtle command deadline ([aa3a9a2](https://github.com/rafael-bianchi/rgt/commit/aa3a9a22c52e7dd25fb0605713b346514086e1e7))
+* **hooks:** guard closed stdin fd 0 in POSIX hook wrappers ([43dbb72](https://github.com/rafael-bianchi/rgt/commit/43dbb72286c3976fc60a575c9173a78ca29b2e0c))
+* **hooks:** preserve stdin across dash background jobs and decode Windows command in test ([3b35768](https://github.com/rafael-bianchi/rgt/commit/3b35768a08fee2d19d6769f8490e8a0ae5f37b1c))
+
 ## [0.8.1](https://github.com/rafael-bianchi/rgt/compare/v0.8.0...v0.8.1) (2026-10-20)
 
 
