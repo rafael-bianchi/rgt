@@ -1315,6 +1315,84 @@ fn direct_hook_command_safely_quotes_shell_expansion_characters_and_fails_open()
         .output()
         .unwrap();
     assert!(output.status.success(), "a missing CLI must fail open");
+
+    // Piped stdin reaches background child and closed fd 0 fails open without leaking TMPDIR.
+    let echo_stdin = dir.path().join("echo_stdin.sh");
+    std::fs::write(&echo_stdin, "#!/bin/sh\nprintf '%s' \"$(cat)\"\n").unwrap();
+    let mut perms = std::fs::metadata(&echo_stdin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&echo_stdin, perms).unwrap();
+
+    let tmp_root = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp_root).unwrap();
+    let piped_cmd = direct_hook_command_for_platform(&echo_stdin, "post", "codex", false);
+    let mut piped_child = Command::new("sh")
+        .args(["-c", &piped_cmd])
+        .current_dir(dir.path())
+        .env("TMPDIR", &tmp_root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        piped_child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"stdin-payload-ok")
+            .unwrap();
+    }
+    let piped_out = piped_child.wait_with_output().unwrap();
+    assert!(piped_out.status.success());
+    assert_eq!(piped_out.stdout, b"stdin-payload-ok");
+    assert_eq!(std::fs::read_dir(&tmp_root).unwrap().count(), 0);
+
+    let closed_fd_out = Command::new("sh")
+        .args(["-c", &format!("{piped_cmd} <&-")])
+        .current_dir(dir.path())
+        .env("TMPDIR", &tmp_root)
+        .output()
+        .unwrap();
+    assert!(
+        closed_fd_out.status.success(),
+        "closed fd 0 must exit 0 in posix_direct_hook_command"
+    );
+    assert!(
+        closed_fd_out.stderr.is_empty(),
+        "closed fd 0 must not emit stderr: {}",
+        String::from_utf8_lossy(&closed_fd_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_dir(&tmp_root).unwrap().count(),
+        0,
+        "closed fd 0 must not leak TMPDIR subdirs"
+    );
+
+    let cline_script = dir.path().join("ClinePostToolUse");
+    std::fs::write(
+        &cline_script,
+        rgt::hooks::glue::cline_posix_hook(&echo_stdin.to_string_lossy()),
+    )
+    .unwrap();
+    let mut cperms = std::fs::metadata(&cline_script).unwrap().permissions();
+    cperms.set_mode(0o755);
+    std::fs::set_permissions(&cline_script, cperms).unwrap();
+    let cline_closed_out = Command::new("sh")
+        .args(["-c", "\"$1\" <&-", "sh", &cline_script.to_string_lossy()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        cline_closed_out.status.success(),
+        "cline_posix_hook with closed fd 0 must exit 0"
+    );
+    assert!(
+        cline_closed_out.stderr.is_empty(),
+        "cline_posix_hook with closed fd 0 must not emit stderr: {}",
+        String::from_utf8_lossy(&cline_closed_out.stderr)
+    );
 }
 
 #[test]

@@ -152,7 +152,11 @@ _rgt_bin={exe}
 if [ ! -x "$_rgt_bin" ]; then
   exit 0
 fi
-exec 3<&0
+if true 2>/dev/null 3<&0; then
+  exec 3<&0
+else
+  exec 3</dev/null
+fi
 "$_rgt_bin" hook post --agent cline --rgt-managed <&3 3<&- >/dev/null 2>&1 &
 _rgt_pid=$!
 exec 3<&-
