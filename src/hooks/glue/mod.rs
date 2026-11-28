@@ -152,8 +152,10 @@ _rgt_bin={exe}
 if [ ! -x "$_rgt_bin" ]; then
   exit 0
 fi
-"$_rgt_bin" hook post --agent cline --rgt-managed >/dev/null 2>&1 <&0 &
+exec 3<&0
+"$_rgt_bin" hook post --agent cline --rgt-managed <&3 3<&- >/dev/null 2>&1 &
 _rgt_pid=$!
+exec 3<&-
 (
   trap 'kill "$_rgt_timer" 2>/dev/null || true; exit 0' 0 2 15
   sleep 0.8 2>/dev/null &

@@ -1932,10 +1932,14 @@ fn gemini_flat_after_tool_migrates_in_place_to_nested_matcher_with_backup() {
         after["hooks"]["AfterTool"][0]["hooks"][0]["type"],
         "command"
     );
-    assert!(after["hooks"]["AfterTool"][0]["hooks"][0]["command"]
+    let cmd = after["hooks"]["AfterTool"][0]["hooks"][0]["command"]
         .as_str()
-        .unwrap()
-        .contains("--agent gemini --rgt-managed"));
+        .unwrap();
+    assert_eq!(
+        rgt::hooks::editor::rgt_hook_identity(cmd),
+        Some(("gemini".to_string(), "post".to_string()))
+    );
+    assert!(rgt::hooks::editor::hook_command_is_managed(cmd));
 }
 
 #[cfg(unix)]

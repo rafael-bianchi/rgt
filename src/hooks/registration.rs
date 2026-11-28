@@ -1156,7 +1156,7 @@ fn inspect_native_hook(
 }
 
 fn inspect_cline_script(
-    path: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))] path: &Path,
     text: &str,
 ) -> Result<Option<(RegistrationHealth, Ownership, Vec<EventPhase>)>, ()> {
     let current_marker = text.contains("RGT-managed integration.");
