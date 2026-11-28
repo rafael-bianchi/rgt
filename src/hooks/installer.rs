@@ -104,7 +104,7 @@ pub const AGENTS: &[AgentDef] = &[
     AgentDef {
         canonical: "cline",
         aliases: &[],
-        tier: Tier::Rules,
+        tier: Tier::Hook,
     },
     AgentDef {
         canonical: "roo-code",
@@ -114,7 +114,7 @@ pub const AGENTS: &[AgentDef] = &[
     AgentDef {
         canonical: "antigravity",
         aliases: &[],
-        tier: Tier::Rules,
+        tier: Tier::Hook,
     },
     AgentDef {
         canonical: "kilocode",
@@ -497,9 +497,12 @@ fn configure(
     configure_agent!("opencode", write_opencode(home, global, force, rgt_path));
     configure_agent!("pi", write_pi(home, global, force, rgt_path));
     configure_agent!("hermes", write_hermes(home, global, force, rgt_path));
-    configure_agent!("cline", write_cline(home, global, force));
+    configure_agent!("cline", write_cline(home, global, force, rgt_path));
     configure_agent!("roo-code", write_roo(home, global, force));
-    configure_agent!("antigravity", write_antigravity(home, global, force));
+    configure_agent!(
+        "antigravity",
+        write_antigravity(home, global, force, rgt_path)
+    );
     configure_agent!("kilocode", write_kilocode(home, global, force));
 
     Ok(InstallReport { outcomes })
@@ -604,9 +607,105 @@ fn ensure_text_block(
     })
 }
 
+fn ensure_yaml_enabled(
+    path: &Path,
+    section: &str,
+    key: &str,
+    value: &str,
+    force: bool,
+) -> Result<WriteOutcome, ConfigEditError> {
+    let text = editor::read_config(path)?;
+    let had_value = editor::yaml_read_list_values(&text, section, key)
+        .map_err(|e| with_path(path, e))?
+        .is_some_and(|vals| vals.iter().any(|v| v == value));
+    let (edited, changed) = editor::yaml_ensure_list_value(&text, section, key, value)
+        .map_err(|e| with_path(path, e))?;
+    if !changed && !force {
+        return Ok(WriteOutcome::already_current(path));
+    }
+    let backup = existing_backup_path(path);
+    editor::write_config_with_backup(path, &edited)?;
+    Ok(if had_value {
+        WriteOutcome::migrated(path, backup)
+    } else {
+        WriteOutcome::configured(path, backup)
+    })
+}
+
 fn existing_backup_path(path: &Path) -> Option<PathBuf> {
     path.exists()
         .then(|| PathBuf::from(format!("{}.rgt.bak", path.display())))
+}
+
+/// Backs up and removes a standalone legacy RGT-owned file, returning its backup path.
+fn remove_legacy_file_with_backup(path: &Path) -> Result<Option<PathBuf>, ConfigEditError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let backup = editor::backup_before_write(path).map_err(|e| {
+        with_path(
+            path,
+            ConfigEditError::msg(format!("failed to back up legacy artifact: {e}")),
+        )
+    })?;
+    fs::remove_file(path).map_err(|e| {
+        with_path(
+            path,
+            ConfigEditError::msg(format!("failed to remove legacy artifact: {e}")),
+        )
+    })?;
+    Ok(backup)
+}
+
+/// Strips clearly RGT-owned obsolete hook entries at `hook_path` from a JSONC
+/// config file (backing it up first). Deletes the file if stripping leaves it
+/// effectively empty.
+fn strip_jsonc_legacy_hook_path(
+    path: &Path,
+    hook_path: &[&str],
+) -> Result<(bool, Option<PathBuf>), ConfigEditError> {
+    if !path.exists() {
+        return Ok((false, None));
+    }
+    let text = editor::read_config(path)?;
+    let (edited, changed, empty) =
+        editor::jsonc_remove_rgt_hook_entries(&text, hook_path).map_err(|e| with_path(path, e))?;
+    if !changed {
+        return Ok((false, None));
+    }
+    let backup = existing_backup_path(path);
+    if empty {
+        let backup = remove_legacy_file_with_backup(path)?;
+        return Ok((true, backup));
+    }
+    editor::write_config_with_backup(path, &edited)?;
+    Ok((true, backup))
+}
+
+/// Strips clearly RGT-owned legacy TOML entries using `stripper`, backing up
+/// first and deleting the file if it becomes effectively empty.
+fn strip_toml_legacy_with_backup<F>(
+    path: &Path,
+    stripper: F,
+) -> Result<(bool, Option<PathBuf>), ConfigEditError>
+where
+    F: FnOnce(&str) -> Result<(String, bool, bool), ConfigEditError>,
+{
+    if !path.exists() {
+        return Ok((false, None));
+    }
+    let text = editor::read_config(path)?;
+    let (edited, changed, empty) = stripper(&text).map_err(|e| with_path(path, e))?;
+    if !changed {
+        return Ok((false, None));
+    }
+    if empty {
+        let backup = remove_legacy_file_with_backup(path)?;
+        return Ok((true, backup));
+    }
+    let backup = existing_backup_path(path);
+    editor::write_config_with_backup(path, &edited)?;
+    Ok((true, backup))
 }
 
 fn is_ownership_conflict(error: &ConfigEditError) -> bool {
@@ -638,16 +737,16 @@ fn write_claude_code(
     };
     let settings_file = claude_dir.join("settings.json");
 
-    // FR-003: absolute CLI path. FR-004: matcher scoped to the tools RGT
-    // captures (Read|Edit|Write|Bash) so the hook does not spawn on every call;
-    // `Bash` is kept so Bash-read capture (026) keeps working.
+    // FR-003: absolute CLI path. FR-004: PostToolUse only with matcher
+    // scoped to Read|Bash (eliminating wasted PreToolUse and Edit/Write spawns).
     let desired = json!({
         "hooks": {
-            "PostToolUse": [ { "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": direct_hook_command(rgt_path, "post", "claude-code") }] } ],
-            "PreToolUse": [ { "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": direct_hook_command(rgt_path, "pre", "claude-code") }] } ],
+            "PostToolUse": [ { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": direct_hook_command(rgt_path, "post", "claude-code") }] } ],
         }
     });
     let outcome = ensure_json_hooks(&settings_file, &desired, force)?;
+    let (pre_stripped, pre_backup) =
+        strip_jsonc_legacy_hook_path(&settings_file, &["hooks", "PreToolUse"])?;
 
     // FR-003: write a CLAUDE.md instructions block so Claude Code agents get
     // the non-text-source reporting guidance (project CLAUDE.md, or
@@ -667,7 +766,14 @@ fn write_claude_code(
         force,
     )?;
 
-    if outcome.kind != WriteKind::AlreadyCurrent {
+    let migrated_pre = (pre_stripped && outcome.backups.is_empty())
+        .then(|| WriteOutcome::migrated(&settings_file, pre_backup));
+    let mut outcomes = vec![outcome, instructions];
+    if let Some(m) = migrated_pre {
+        outcomes.push(m);
+    }
+
+    if outcomes.iter().any(|o| o.kind != WriteKind::AlreadyCurrent) {
         // The legacy hooks.json artifact is superseded by settings.json hooks.
         let old_hooks_file = claude_dir.join("hooks.json");
         if old_hooks_file.exists()
@@ -679,10 +785,7 @@ fn write_claude_code(
             let _ = fs::remove_file(&old_hooks_file);
         }
     }
-    Ok(WriteOutcome::combine(
-        &settings_file,
-        [outcome, instructions],
-    ))
+    Ok(WriteOutcome::combine(&settings_file, outcomes))
 }
 
 fn write_cursor(
@@ -701,8 +804,7 @@ fn write_cursor(
     let desired = json!({
         "version": 1,
         "hooks": {
-            "preToolUse": [ { "command": direct_hook_command(rgt_path, "pre", "cursor"), "matcher": "Shell" } ],
-            "postToolUse": [ { "command": direct_hook_command(rgt_path, "post", "cursor"), "matcher": "Shell" } ],
+            "postToolUse": [ { "command": direct_hook_command(rgt_path, "post", "cursor"), "matcher": "Shell|Read" } ],
         }
     });
     // Rules location depends on scope.
@@ -725,6 +827,8 @@ fn write_cursor(
         Some(repair_cursor_frontmatter(&existing, &rules_file)?)
     };
     let hooks = ensure_json_hooks(&cursor_hooks_file, &desired, force)?;
+    let (pre_stripped, pre_backup) =
+        strip_jsonc_legacy_hook_path(&cursor_hooks_file, &["hooks", "preToolUse"])?;
     let guidance = if existing.is_empty() {
         editor::write_config(
             &rules_file,
@@ -750,7 +854,11 @@ fn write_cursor(
             WriteOutcome::migrated(&rules_file, backup)
         }
     };
-    Ok(WriteOutcome::combine(&cursor_hooks_file, [hooks, guidance]))
+    let mut outcomes = vec![hooks, guidance];
+    if pre_stripped && outcomes[0].backups.is_empty() {
+        outcomes.push(WriteOutcome::migrated(&cursor_hooks_file, pre_backup));
+    }
+    Ok(WriteOutcome::combine(&cursor_hooks_file, outcomes))
 }
 
 fn repair_cursor_frontmatter(text: &str, path: &Path) -> Result<String, ConfigEditError> {
@@ -904,7 +1012,10 @@ fn write_windsurf(
 // ---------------------------------------------------------------------------
 
 /// Copilot: VS Code Copilot Chat user settings `github.copilot.chat.hooks`
-/// plus a Copilot CLI instructions file under the CLI's config directory.
+/// Copilot (VS Code Chat + CLI): dedicated `.github/hooks/rgt.json` (project)
+/// or `~/.copilot/hooks/rgt.json` (global), strips legacy
+/// `github.copilot.chat.hooks` from VS Code settings, and keeps companion
+/// instructions files.
 fn write_copilot(
     home: &Path,
     config_dir: &Path,
@@ -912,11 +1023,51 @@ fn write_copilot(
     force: bool,
     rgt_path: &Path,
 ) -> Result<WriteOutcome, ConfigEditError> {
+    let hooks_file = if global {
+        crate::hooks::paths::copilot_cli_hooks_json(home)
+    } else {
+        crate::hooks::paths::copilot_workspace_hooks_json()
+    };
+
+    if hooks_file.exists() {
+        let existing = editor::read_config(&hooks_file)?;
+        let compatible = editor::jsonc_copilot_rgt_json_compatible(&existing)
+            .map_err(|e| with_path(&hooks_file, e))?;
+        if !compatible {
+            return Err(ConfigEditError::new(
+                Some(hooks_file.display().to_string()),
+                "ownership is ambiguous; existing rgt.json contains non-RGT or incompatible configuration — move or remove it before initializing RGT",
+            ));
+        }
+    }
+
     let desired = json!({
-        "github.copilot.chat.hooks": {
-            "PostToolUse": [ { "matcher": ".*", "hooks": [{ "type": "command", "command": direct_hook_command(rgt_path, "post", "copilot") }] } ],
+        "version": 1,
+        "hooks": {
+            "postToolUse": [
+                {
+                    "type": "command",
+                    "command": direct_hook_command(rgt_path, "post", "copilot"),
+                    "timeout": 5
+                }
+            ]
         }
     });
+    let hooks = ensure_json_hooks(&hooks_file, &desired, force)?;
+
+    let legacy_settings = if global {
+        crate::hooks::paths::copilot_user_settings(config_dir)
+    } else {
+        crate::hooks::paths::vscode_project_settings()
+    };
+    let mut legacy_backups = Vec::new();
+    for event in ["PostToolUse", "postToolUse", "PreToolUse", "preToolUse"] {
+        let (cleaned, backup) =
+            strip_jsonc_legacy_hook_path(&legacy_settings, &["github.copilot.chat.hooks", event])?;
+        if cleaned {
+            legacy_backups.push(backup);
+        }
+    }
 
     let cli_rules_file =
         crate::hooks::paths::copilot_cli_config_dir(home, config_dir).join("AGENTS.md");
@@ -928,14 +1079,12 @@ fn write_copilot(
         force,
     )?;
 
-    if global {
-        let settings_file = crate::hooks::paths::copilot_user_settings(config_dir);
-        let chat = ensure_json_hooks(&settings_file, &desired, force)?;
-        Ok(WriteOutcome::combine(&settings_file, [chat, cli]))
-    } else {
-        let settings_file = crate::hooks::paths::vscode_project_settings();
-        let chat = ensure_json_hooks(&settings_file, &desired, force)?;
+    let mut outcomes = vec![hooks, cli];
+    if let Some(first_backup) = legacy_backups.into_iter().next() {
+        outcomes.push(WriteOutcome::migrated(&hooks_file, first_backup));
+    }
 
+    if !global {
         let chat_rules_file = crate::hooks::paths::copilot_project_guidance_path();
         let chat_rules = ensure_text_block(
             &chat_rules_file,
@@ -944,15 +1093,15 @@ fn write_copilot(
             &glue::with_instruction(&codex_section()),
             force,
         )?;
-
-        Ok(WriteOutcome::combine(
-            &settings_file,
-            [chat, cli, chat_rules],
-        ))
+        outcomes.push(chat_rules);
     }
+
+    Ok(WriteOutcome::combine(&hooks_file, outcomes))
 }
 
-/// Gemini CLI: hooks.toml PostToolUse entry or settings.json AfterTool entry.
+/// Gemini CLI: nested `AfterTool` entry in `.gemini/settings.json` /
+/// `~/.gemini/settings.json`, stripping any legacy RGT `.gemini/hooks.toml`
+/// entry with `.rgt.bak`.
 fn write_gemini(
     home: &Path,
     global: bool,
@@ -966,33 +1115,22 @@ fn write_gemini(
     };
     let hooks_file = crate::hooks::paths::gemini_hooks_toml(home, global);
 
-    let (target_file, hooks) = if settings_file.exists() {
-        let desired = json!({
-            "hooks": {
-                "AfterTool": [{
+    let desired = json!({
+        "hooks": {
+            "AfterTool": [{
+                "matcher": "read_file|run_shell_command",
+                "hooks": [{
+                    "type": "command",
                     "command": direct_hook_command(rgt_path, "post", "gemini")
                 }]
-            }
-        });
-        let outcome = ensure_json_hooks(&settings_file, &desired, force)?;
-        if hooks_file.exists() {
-            let _ = fs::remove_file(&hooks_file);
+            }]
         }
-        (settings_file.clone(), outcome)
-    } else {
-        (
-            hooks_file.clone(),
-            ensure_toml(&hooks_file, force, |t| {
-                editor::toml_ensure_table_entry(
-                    t,
-                    &["PostToolUse"],
-                    "command",
-                    &direct_hook_command(rgt_path, "post", "gemini"),
-                    "gemini",
-                )
-            })?,
-        )
-    };
+    });
+    let hooks = ensure_json_hooks(&settings_file, &desired, force)?;
+    let (legacy_cleaned, legacy_backup) = strip_toml_legacy_with_backup(&hooks_file, |t| {
+        editor::toml_remove_table_entry_for_agent(t, "PostToolUse", "command", "gemini")
+    })?;
+
     let guidance_file = if global {
         home.join(".gemini/GEMINI.md")
     } else {
@@ -1005,10 +1143,17 @@ fn write_gemini(
         &glue::with_instruction(&codex_section()),
         force,
     )?;
-    Ok(WriteOutcome::combine(&target_file, [hooks, guidance]))
+
+    let mut outcomes = vec![hooks, guidance];
+    if legacy_cleaned {
+        outcomes.push(WriteOutcome::migrated(&settings_file, legacy_backup));
+    }
+    Ok(WriteOutcome::combine(&settings_file, outcomes))
 }
 
-/// Mistral Vibe: a pre-tool/post-tool entry in config.toml or hooks.toml plus loaded AGENTS.md guidance.
+/// Mistral Vibe: `[[hooks]]` (`type = "post_tool"`, `match = "read_file|bash"`)
+/// in `.vibe/hooks.toml` / `~/.vibe/hooks.toml`, stripping legacy `pre_tool`
+/// entries from `hooks.toml` and `config.toml`, plus loaded `AGENTS.md`.
 fn write_vibe(
     home: &Path,
     global: bool,
@@ -1021,16 +1166,14 @@ fn write_vibe(
         PathBuf::from(".vibe/config.toml")
     };
     let hooks_file = crate::hooks::paths::vibe_hooks_toml(home, global);
-    let target_file = if config_file.exists() {
-        if hooks_file.exists() {
-            let _ = fs::remove_file(&hooks_file);
-        }
-        config_file
-    } else {
-        hooks_file
-    };
-    let hooks = ensure_toml(&target_file, force, |t| {
-        editor::toml_ensure_vibe_pre_tool(t, &direct_hook_command(rgt_path, "pre", "vibe"))
+    let (config_cleaned, config_backup) =
+        strip_toml_legacy_with_backup(&config_file, editor::toml_remove_vibe_pre_tool)?;
+
+    let cmd = direct_hook_command(rgt_path, "post", "vibe");
+    let hooks = ensure_toml(&hooks_file, force, |t| {
+        let (after_strip, stripped, _) = editor::toml_remove_vibe_pre_tool(t)?;
+        let (after_add, added) = editor::toml_ensure_vibe_post_tool(&after_strip, &cmd)?;
+        Ok((after_add, stripped || added))
     })?;
 
     let guidance_file = crate::hooks::paths::vibe_guidance_path(home, global);
@@ -1042,7 +1185,11 @@ fn write_vibe(
         force,
     )?;
 
-    Ok(WriteOutcome::combine(&target_file, [hooks, guidance]))
+    let mut outcomes = vec![hooks, guidance];
+    if config_cleaned {
+        outcomes.push(WriteOutcome::migrated(&hooks_file, config_backup));
+    }
+    Ok(WriteOutcome::combine(&hooks_file, outcomes))
 }
 
 // ---------------------------------------------------------------------------
@@ -1092,13 +1239,17 @@ fn is_rgt_owned_plugin(text: &str, agent: &str) -> bool {
                 && text.contains("\"hook\", \"post\"")
         }
         "pi" => {
-            text.contains("name: \"rgt\"")
+            (text.contains("export default function (pi)") || text.contains("name: \"rgt\""))
                 && text.contains("\"--agent\", \"pi\"")
                 && text.contains("\"hook\", \"post\"")
         }
         "hermes" => {
-            text.contains("def post_tool_call(args):")
+            (text.contains("def register(ctx):") || text.contains("def post_tool_call(args):"))
                 && text.contains("\"hook\", \"post\", \"--agent\", \"hermes\"")
+        }
+        "hermes_yaml" => {
+            text.contains("name: rgt")
+                && (text.contains("provides_hooks:") || text.contains("entrypoint: plugin.py"))
         }
         _ => false,
     }
@@ -1170,33 +1321,51 @@ fn write_pi(
     Ok(WriteOutcome::combine(&ext_file, [plugin, guidance]))
 }
 
-/// Hermes: embedded `plugin.py` + `plugin.yaml` + `plugins.enabled` in the Hermes config.
+/// Hermes: embedded `__init__.py` + `plugin.yaml` + `plugins.enabled` in
+/// `config.yaml` (cleaning up legacy `plugin.py` and `config.toml` `"rgt"`).
 fn write_hermes(
     home: &Path,
     global: bool,
     force: bool,
     rgt_path: &Path,
 ) -> Result<WriteOutcome, ConfigEditError> {
-    let plugin_dir = if global {
-        home.join(".hermes").join("plugins").join("rgt")
+    let base_dir = if global {
+        home.join(".hermes")
     } else {
-        PathBuf::from(".hermes").join("plugins").join("rgt")
+        PathBuf::from(".hermes")
     };
-    let plugin_file = plugin_dir.join("plugin.py");
+    let legacy_toml = base_dir.join("config.toml");
+    let (toml_cleaned, toml_backup) = strip_toml_legacy_with_backup(&legacy_toml, |t| {
+        editor::toml_remove_array_value(t, &["plugins", "enabled"], "rgt")
+    })?;
+
+    let plugin_dir = base_dir.join("plugins").join("rgt");
+    let init_file = plugin_dir.join("__init__.py");
     let content = glue::hermes_plugin(&rgt_path.display().to_string());
-    let written_plugin = write_plugin_file(&plugin_file, &content, "hermes", force)?;
+    let written_plugin = write_plugin_file(&init_file, &content, "hermes", force)?;
 
     let yaml_file = plugin_dir.join("plugin.yaml");
-    let written_yaml = write_plugin_file(&yaml_file, &glue::hermes_plugin_yaml(), "hermes", force)?;
+    let written_yaml = write_plugin_file(
+        &yaml_file,
+        &glue::hermes_plugin_yaml(),
+        "hermes_yaml",
+        force,
+    )?;
 
-    let config_file = if global {
-        home.join(".hermes").join("config.toml")
+    let legacy_plugin_file = plugin_dir.join("plugin.py");
+    let legacy_plugin_backup = if legacy_plugin_file.exists() {
+        let legacy_text = editor::read_config(&legacy_plugin_file)?;
+        if is_rgt_owned_plugin(&legacy_text, "hermes") {
+            remove_legacy_file_with_backup(&legacy_plugin_file)?
+        } else {
+            None
+        }
     } else {
-        PathBuf::from(".hermes").join("config.toml")
+        None
     };
-    let config = ensure_toml(&config_file, force, |t| {
-        editor::toml_ensure_array_value(t, &["plugins", "enabled"], "rgt")
-    })?;
+
+    let config_yaml = base_dir.join("config.yaml");
+    let config = ensure_yaml_enabled(&config_yaml, "plugins", "enabled", "rgt", force)?;
 
     let guidance_file = crate::hooks::paths::hermes_guidance_path(home, global);
     let guidance = ensure_text_block(
@@ -1207,26 +1376,170 @@ fn write_hermes(
         force,
     )?;
 
-    Ok(WriteOutcome::combine(
-        &plugin_file,
-        [written_plugin, written_yaml, config, guidance],
-    ))
+    let mut outcomes = vec![written_plugin, written_yaml, config, guidance];
+    if toml_cleaned {
+        outcomes.push(WriteOutcome::migrated(&init_file, toml_backup));
+    }
+    if let Some(backup) = legacy_plugin_backup {
+        outcomes.push(WriteOutcome::migrated(&init_file, Some(backup)));
+    }
+    Ok(WriteOutcome::combine(&init_file, outcomes))
 }
 
 // ---------------------------------------------------------------------------
 // New integrations (US1): rules-tier agents
 // ---------------------------------------------------------------------------
 
-/// Cline: append RGT section to `.clinerules`.
-fn write_cline(home: &Path, global: bool, force: bool) -> Result<WriteOutcome, ConfigEditError> {
+/// Cline: native cross-platform `PostToolUse` hook script (`PostToolUse` on
+/// POSIX with mode `0o755`, `PostToolUse.ps1` on Windows) plus guidance at
+/// `.clinerules/rgt.md` (project) or `~/.cline/rules/rgt.md` (global).
+fn write_cline(
+    home: &Path,
+    global: bool,
+    force: bool,
+    rgt_path: &Path,
+) -> Result<WriteOutcome, ConfigEditError> {
+    let mut outcomes = Vec::new();
+    if !global {
+        let legacy_rules = crate::hooks::paths::cline_legacy_project_guidance_path();
+        if legacy_rules.exists() && !legacy_rules.is_dir() {
+            let legacy_text = editor::read_config(&legacy_rules)?;
+            if cline_legacy_file_is_rgt_only(&legacy_text, &legacy_rules)? {
+                let backup = remove_legacy_file_with_backup(&legacy_rules)?;
+                outcomes.push(WriteOutcome::migrated(&legacy_rules, backup));
+            } else {
+                return Err(ConfigEditError::new(
+                    Some(legacy_rules.display().to_string()),
+                    "ownership is ambiguous; .clinerules is a user-owned regular file that collides with the .clinerules/hooks directory — move it into .clinerules/ before initializing RGT",
+                ));
+            }
+        }
+    }
+
+    let hook_path = crate::hooks::paths::cline_hook_path(home, global);
+    let script = if cfg!(windows) {
+        glue::cline_windows_hook(&rgt_path.display().to_string())
+    } else {
+        glue::cline_posix_hook(&rgt_path.display().to_string())
+    };
+
+    let hook_outcome = write_cline_hook_script(&hook_path, &script, force)?;
+    outcomes.push(hook_outcome);
+
     let rules_file = crate::hooks::paths::cline_guidance_path(home, global);
-    ensure_text_block(
+    let guidance = ensure_text_block(
         &rules_file,
         glue::RGT_MARKER,
         glue::RGT_END_MARKER,
         &glue::with_instruction(glue::CLINE_RULES),
         force,
-    )
+    )?;
+    outcomes.push(guidance);
+
+    Ok(WriteOutcome::combine(&hook_path, outcomes))
+}
+
+fn cline_legacy_file_is_rgt_only(text: &str, path: &Path) -> Result<bool, ConfigEditError> {
+    if text.trim().is_empty() {
+        return Ok(true);
+    }
+    let ranges: Vec<(usize, usize)> = {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        for chunk in text.split_inclusive('\n') {
+            out.push((pos, pos + chunk.len()));
+            pos += chunk.len();
+        }
+        if pos < text.len() {
+            out.push((pos, text.len()));
+        }
+        out
+    };
+    let line_starts_with = |i: usize, marker: &str| -> bool {
+        let (s, e) = ranges[i];
+        text[s..e].trim_start().starts_with(marker)
+    };
+    let open_indices: Vec<usize> = (0..ranges.len())
+        .filter(|&i| line_starts_with(i, glue::RGT_MARKER))
+        .collect();
+    if open_indices.is_empty() {
+        return Ok(false);
+    }
+    let end_indices: Vec<usize> = (0..ranges.len())
+        .filter(|&i| line_starts_with(i, glue::RGT_END_MARKER))
+        .collect();
+    if open_indices.len() != 1 || end_indices.len() != 1 || end_indices[0] <= open_indices[0] {
+        return Err(ConfigEditError::new(
+            Some(path.display().to_string()),
+            format!(
+                "found the RGT marker `{}` without a valid paired `{}` end marker; remove or repair the legacy block before initializing RGT",
+                glue::RGT_MARKER,
+                glue::RGT_END_MARKER
+            ),
+        ));
+    }
+    let before = text[..ranges[open_indices[0]].0].trim();
+    let after = text[ranges[end_indices[0]].1..].trim();
+    Ok(before.is_empty() && after.is_empty())
+}
+
+fn write_cline_hook_script(
+    path: &Path,
+    content: &str,
+    force: bool,
+) -> Result<WriteOutcome, ConfigEditError> {
+    let mut needs_chmod = false;
+    #[cfg(unix)]
+    let existing_is_executable = {
+        use std::os::unix::fs::PermissionsExt;
+        path.exists()
+            && fs::metadata(path)
+                .map(|m| (m.permissions().mode() & 0o111) != 0)
+                .unwrap_or(false)
+    };
+    #[cfg(not(unix))]
+    let existing_is_executable = true;
+
+    let outcome = if path.exists() {
+        let existing = editor::read_config(path)?;
+        if !existing.contains("RGT-managed integration. rgt init may safely replace this file.") {
+            return Err(ConfigEditError::new(
+                Some(path.display().to_string()),
+                "ownership is ambiguous; existing Cline hook script is not RGT-managed — move or rename it before initializing RGT",
+            ));
+        }
+        if existing == content && !force {
+            if !existing_is_executable {
+                needs_chmod = true;
+                WriteOutcome::migrated(path, None)
+            } else {
+                WriteOutcome::already_current(path)
+            }
+        } else {
+            needs_chmod = true;
+            let backup = existing_backup_path(path);
+            editor::write_config_with_backup(path, content)?;
+            WriteOutcome::migrated(path, backup)
+        }
+    } else {
+        needs_chmod = true;
+        editor::write_config(path, content)?;
+        WriteOutcome::configured(path, None)
+    };
+
+    if needs_chmod {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| {
+                with_path(
+                    path,
+                    ConfigEditError::msg(format!("failed to set executable permissions: {e}")),
+                )
+            })?;
+        }
+    }
+    Ok(outcome)
 }
 
 /// Roo Code: append RGT section to `.roo/rules/` guidance file.
@@ -1241,20 +1554,113 @@ fn write_roo(home: &Path, global: bool, force: bool) -> Result<WriteOutcome, Con
     )
 }
 
-/// Antigravity: rules file under `.agents/rules/`.
+/// Google Antigravity: `PostToolUse`-only named hook (`"rgt"`) in
+/// `.agents/hooks.json` / `~/.gemini/config/hooks.json`, guidance under
+/// `.agents/rules/` or `~/.gemini/config/rules/`, and legacy cleanup of
+/// `~/.agents/rules/antigravity-rgt-rules.md` on global init.
 fn write_antigravity(
     home: &Path,
     global: bool,
     force: bool,
+    rgt_path: &Path,
 ) -> Result<WriteOutcome, ConfigEditError> {
+    let hooks_file = crate::hooks::paths::antigravity_hooks_json(home, global);
+    let desired = json!({
+        "rgt": {
+            "PostToolUse": [
+                {
+                    "matcher": "view_file|read_file|run_command",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": direct_hook_command(rgt_path, "post", "antigravity"),
+                            "timeout": 5
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let hooks = ensure_json_hooks(&hooks_file, &desired, force)?;
+    let (session_cleaned, session_backup) =
+        strip_jsonc_legacy_hook_path(&hooks_file, &["rgt", "SessionStart"])?;
+
     let rules_file = crate::hooks::paths::antigravity_guidance_path(home, global);
-    ensure_text_block(
+    let guidance = ensure_text_block(
         &rules_file,
         "# RGT Integration",
         glue::RGT_END_MARKER,
         &glue::with_instruction(glue::ANTIGRAVITY_RULES),
         force,
-    )
+    )?;
+
+    let mut outcomes = vec![hooks, guidance];
+    if session_cleaned && outcomes[0].backups.is_empty() {
+        outcomes.push(WriteOutcome::migrated(&hooks_file, session_backup));
+    }
+
+    if global {
+        let legacy_rules = crate::hooks::paths::antigravity_legacy_global_guidance_path(home);
+        if legacy_rules.exists() {
+            let legacy_text = editor::read_config(&legacy_rules)?;
+            if legacy_text.contains("# RGT Integration")
+                && legacy_text.contains(glue::RGT_END_MARKER)
+            {
+                let (stripped, changed) =
+                    strip_text_block(&legacy_text, "# RGT Integration", glue::RGT_END_MARKER);
+                if changed {
+                    if stripped.trim().is_empty() {
+                        let backup = remove_legacy_file_with_backup(&legacy_rules)?;
+                        outcomes.push(WriteOutcome::migrated(&hooks_file, backup));
+                    } else {
+                        let backup = existing_backup_path(&legacy_rules);
+                        editor::write_config_with_backup(&legacy_rules, &stripped)?;
+                        outcomes.push(WriteOutcome::migrated(&hooks_file, backup));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(WriteOutcome::combine(&hooks_file, outcomes))
+}
+
+fn strip_text_block(text: &str, open_marker: &str, end_marker: &str) -> (String, bool) {
+    let mut ranges = Vec::new();
+    let mut pos = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        ranges.push((pos, pos + chunk.len()));
+        pos += chunk.len();
+    }
+    if pos < text.len() {
+        ranges.push((pos, text.len()));
+    }
+    let open = (0..ranges.len()).find(|&i| {
+        text[ranges[i].0..ranges[i].1]
+            .trim_start()
+            .starts_with(open_marker)
+    });
+    let Some(oi) = open else {
+        return (text.to_string(), false);
+    };
+    let Some(ei) = (oi..ranges.len()).find(|&i| {
+        text[ranges[i].0..ranges[i].1]
+            .trim_start()
+            .starts_with(end_marker)
+    }) else {
+        return (text.to_string(), false);
+    };
+    let before = text[..ranges[oi].0].trim_end_matches(['\r', '\n', ' ', '\t']);
+    let after_raw = &text[ranges[ei].1..];
+    let after_trimmed = after_raw.trim_start_matches(['\r', '\n']);
+    let out = if before.is_empty() {
+        after_trimmed.to_string()
+    } else if after_trimmed.is_empty() {
+        format!("{before}\n")
+    } else {
+        format!("{before}\n\n{after_trimmed}")
+    };
+    (out, true)
 }
 
 /// Kilo: rules file under `.kilocode/rules/`.
@@ -1296,10 +1702,16 @@ pub fn detect_installed_agents(home: &Path, config_dir: &Path) -> Vec<String> {
             "opencode" => home_dir(".config").join("opencode").exists(),
             "pi" => home_dir(".pi").exists(),
             "hermes" => home_dir(".hermes").exists(),
-            "cline" => home_dir(".cline").exists(),
+            "cline" => {
+                home_dir(".cline").exists()
+                    || crate::hooks::paths::cline_hook_path(home, true)
+                        .parent()
+                        .is_some_and(Path::exists)
+            }
             "roo-code" => home_dir(".roo").exists(),
             "antigravity" => {
                 home_dir(".agents").join("rules").exists()
+                    || home.join(".gemini").join("config").exists()
                     || home.join(".gemini").join("antigravity-cli").exists()
             }
             "kilocode" => home_dir(".kilocode").exists(),
@@ -1310,7 +1722,10 @@ pub fn detect_installed_agents(home: &Path, config_dir: &Path) -> Vec<String> {
             "cursor" => project(".cursor").exists(),
             "codex" => project(".codex").exists(),
             "windsurf" => project(".windsurfrules").exists(),
-            "copilot" => project(".github").join("copilot-instructions.md").exists(),
+            "copilot" => {
+                project(".github").join("copilot-instructions.md").exists()
+                    || crate::hooks::paths::copilot_workspace_hooks_json().exists()
+            }
             "gemini" => project(".gemini").exists(),
             "vibe" => project(".vibe").exists(),
             "opencode" => project(".opencode").exists(),
@@ -1318,7 +1733,10 @@ pub fn detect_installed_agents(home: &Path, config_dir: &Path) -> Vec<String> {
             "hermes" => project(".hermes").exists(),
             "cline" => project(".clinerules").exists(),
             "roo-code" => project(".roo").exists() || project(".roorules").exists(),
-            "antigravity" => project(".agents").join("rules").exists(),
+            "antigravity" => {
+                project(".agents").join("rules").exists()
+                    || project(".agents").join("hooks.json").exists()
+            }
             "kilocode" => project(".kilocode").exists(),
             _ => false,
         };
@@ -1332,6 +1750,7 @@ pub fn detect_installed_agents(home: &Path, config_dir: &Path) -> Vec<String> {
                     .unwrap_or(false);
             present = present
                 || crate::hooks::paths::copilot_cli_config_dir(home, config_dir).exists()
+                || crate::hooks::paths::copilot_cli_hooks_json(home).exists()
                 || has_copilot_setting;
         }
         if present {

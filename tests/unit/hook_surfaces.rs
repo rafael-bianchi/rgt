@@ -74,17 +74,27 @@ fn every_surface_has_stable_documented_read_paths_or_none() {
             assert!(!path.excluded_result_forms.is_empty());
         }
     }
-    for id in [
-        "cline",
-        "roo-code",
-        "antigravity",
-        "kilocode",
-        "copilot-cli",
-    ] {
+    for id in ["roo-code", "antigravity", "kilocode"] {
         let surface = ClientSurface::by_id(id).unwrap();
         assert!(
             surface.read_paths.is_empty(),
             "{id} must not invent a native read path"
+        );
+    }
+    for id in [
+        "cursor",
+        "copilot-chat",
+        "copilot-cli",
+        "gemini",
+        "vibe",
+        "pi",
+        "hermes",
+        "cline",
+    ] {
+        let surface = ClientSurface::by_id(id).unwrap();
+        assert!(
+            !surface.read_paths.is_empty(),
+            "{id} must expose documented candidate read paths"
         );
     }
 }

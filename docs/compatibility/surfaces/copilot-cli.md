@@ -1,7 +1,9 @@
 # GitHub Copilot CLI
 
-**RGT canonical agent**: `copilot`; **surface ID**: `copilot-cli`. RGT currently writes instruction guidance under the CLI configuration directory. This is not a hook registration and does not establish that the CLI loaded the file.
+**RGT canonical agent**: `copilot`; **surface ID**: `copilot-cli`. RGT writes dedicated hook configuration to `.github/hooks/rgt.json` (workspace) or `~/.copilot/hooks/rgt.json` (`-g`, `version: 1`, `hooks.postToolUse`), plus instruction guidance in `<copilot_cli_config_dir>/AGENTS.md`. Non-RGT or incompatible existing `rgt.json` files are left untouched as ownership conflicts.
 
-Hook discovery, event phases, tools, accepted completed-result form, neutral response, version/platform, and live invocation are unknown. No stable read-path ID is assigned and no automatic value-capture claim is made. Support is instruction-only pending separate vendor and native-client evidence; Copilot Chat evidence does not transfer to this surface.
+## Candidate read path
+
+`copilot-cli-view-result` (`view`) accepts `postToolUse` `toolArgs` (object or stringified JSON) with `toolResult.resultType == "success"` and `toolResult.textResultForLlm` (with legacy `tool_input`/`tool_response` and `command_dialect` fallbacks). Live CLI loading, payload fields, neutral response, and version/platform remain **unverified**.
 
 **Comparative source**: [`evidence.md`](../../../specs/044-verify-harness-compatibility/evidence.md#copilot-chat-and-copilot-cli).

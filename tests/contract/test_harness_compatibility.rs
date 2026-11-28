@@ -306,6 +306,24 @@ fn validate_observation(value: &Value) -> Result<(), String> {
     let documented_tool = match (surface_id, path) {
         ("claude-code", "claude-read-post-content") => canonical == "claude-code" && tool == "Read",
         ("claude-code", "claude-bash-read-stdout") => canonical == "claude-code" && tool == "Bash",
+        ("cursor", "cursor-read-tool-output") => canonical == "cursor" && tool == "Read",
+        ("cursor", "cursor-shell-read-output") => canonical == "cursor" && tool == "Shell",
+        ("copilot-chat", "copilot-chat-view-result") => canonical == "copilot" && tool == "view",
+        ("copilot-cli", "copilot-cli-view-result") => canonical == "copilot" && tool == "view",
+        ("gemini", "gemini-read-file-llm-content") => canonical == "gemini" && tool == "read_file",
+        ("gemini", "gemini-shell-read-output") => {
+            canonical == "gemini" && tool == "run_shell_command"
+        }
+        ("vibe", "vibe-read-file-post") => canonical == "vibe" && tool == "read_file",
+        ("vibe", "vibe-bash-read-post") => canonical == "vibe" && tool == "bash",
+        ("pi", "pi-read-tool-result") => canonical == "pi" && tool == "read",
+        ("pi", "pi-bash-tool-result") => canonical == "pi" && tool == "bash",
+        ("hermes", "hermes-read-file-post") => canonical == "hermes" && tool == "read_file",
+        ("hermes", "hermes-terminal-read-post") => canonical == "hermes" && tool == "terminal",
+        ("cline", "cline-read-file-post") => canonical == "cline" && tool == "read_file",
+        ("cline", "cline-execute-command-post") => {
+            canonical == "cline" && tool == "execute_command"
+        }
         ("codex", "codex-post-tool-response") => {
             canonical == "codex" && ["read_file", "ReadFile", "Read"].contains(&tool)
         }
@@ -775,9 +793,23 @@ fn fixture_matrix_covers_each_surface_and_only_lists_documented_path_forms() {
     }
     assert!(seen.contains(&"claude-read-post-content".to_string()));
     assert!(seen.contains(&"claude-bash-read-stdout".to_string()));
+    assert!(seen.contains(&"cursor-read-tool-output".to_string()));
+    assert!(seen.contains(&"copilot-chat-view-result".to_string()));
+    assert!(seen.contains(&"copilot-cli-view-result".to_string()));
+    assert!(seen.contains(&"gemini-read-file-llm-content".to_string()));
+    assert!(seen.contains(&"vibe-read-file-post".to_string()));
+    assert!(seen.contains(&"pi-read-tool-result".to_string()));
+    assert!(seen.contains(&"hermes-read-file-post".to_string()));
+    assert!(seen.contains(&"cline-read-file-post".to_string()));
     assert!(seen.contains(&"codex-post-tool-response".to_string()));
     assert!(seen.contains(&"windsurf-post-read-code-path-only".to_string()));
     assert!(seen.contains(&"opencode-read-display-text".to_string()));
+
+    let readme = include_str!("../../README.md");
+    assert!(readme.contains("text, Mermaid, DOT, or Turtle"));
+    assert!(readme.contains("`export_graph`"));
+    assert!(readme.contains(".github/hooks/rgt.json"));
+    assert!(readme.contains("~/.gemini/config/hooks.json"));
 }
 
 #[test]

@@ -14,9 +14,19 @@ pub fn vscode_user_settings(config_dir: &Path) -> PathBuf {
     config_dir.join("Code").join("User").join("settings.json")
 }
 
-/// Copilot Chat hook config target: VS Code user settings.
+/// Copilot Chat hook config target: VS Code user settings (legacy).
 pub fn copilot_user_settings(config_dir: &Path) -> PathBuf {
     vscode_user_settings(config_dir)
+}
+
+/// Dedicated RGT workspace hook file shared by VS Code Copilot Chat & Copilot CLI.
+pub fn copilot_workspace_hooks_json() -> PathBuf {
+    PathBuf::from(".github").join("hooks").join("rgt.json")
+}
+
+/// Dedicated RGT user-global Copilot CLI hook file (`~/.copilot/hooks/rgt.json`).
+pub fn copilot_cli_hooks_json(home: &Path) -> PathBuf {
+    home.join(".copilot").join("hooks").join("rgt.json")
 }
 
 /// Copilot CLI user config directory for a given platform.
@@ -181,19 +191,67 @@ pub fn windsurf_guidance_path(home: &Path, global: bool) -> PathBuf {
     }
 }
 
-/// Cline guidance path for the selected scope.
+/// Cline native hook script path for a given platform.
+pub fn cline_hook_path_for(
+    _home: &Path,
+    document_dir: &Path,
+    global: bool,
+    windows: bool,
+) -> PathBuf {
+    let filename = if windows {
+        "PostToolUse.ps1"
+    } else {
+        "PostToolUse"
+    };
+    if global {
+        document_dir.join("Cline").join("Hooks").join(filename)
+    } else {
+        PathBuf::from(".clinerules").join("hooks").join(filename)
+    }
+}
+
+/// Cline native hook script path for the current platform, rooted in `home`.
+pub fn cline_hook_path(home: &Path, global: bool) -> PathBuf {
+    let docs = home.join("Documents");
+    cline_hook_path_for(home, &docs, global, cfg!(windows))
+}
+
+/// Legacy regular-file Cline project guidance path (`.clinerules`).
+pub fn cline_legacy_project_guidance_path() -> PathBuf {
+    PathBuf::from(".clinerules")
+}
+
+/// Cline guidance path for the selected scope. Project guidance sits inside
+/// `.clinerules/rgt.md` so `.clinerules/hooks/` can coexist as a directory.
 pub fn cline_guidance_path(home: &Path, global: bool) -> PathBuf {
     if global {
         home.join(".cline").join("rules").join("rgt.md")
     } else {
-        PathBuf::from(".clinerules")
+        PathBuf::from(".clinerules").join("rgt.md")
     }
+}
+
+/// Antigravity native `hooks.json` path for the selected scope.
+pub fn antigravity_hooks_json(home: &Path, global: bool) -> PathBuf {
+    if global {
+        home.join(".gemini").join("config").join("hooks.json")
+    } else {
+        PathBuf::from(".agents").join("hooks.json")
+    }
+}
+
+/// Legacy Antigravity global guidance path (`~/.agents/rules/antigravity-rgt-rules.md`).
+pub fn antigravity_legacy_global_guidance_path(home: &Path) -> PathBuf {
+    home.join(".agents")
+        .join("rules")
+        .join("antigravity-rgt-rules.md")
 }
 
 /// Antigravity guidance path for the selected scope.
 pub fn antigravity_guidance_path(home: &Path, global: bool) -> PathBuf {
     if global {
-        home.join(".agents")
+        home.join(".gemini")
+            .join("config")
             .join("rules")
             .join("antigravity-rgt-rules.md")
     } else {

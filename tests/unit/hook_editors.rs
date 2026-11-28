@@ -1,6 +1,8 @@
 use rgt::hooks::editor::{
-    jsonc_merge_hook_entries, text_replace_block, toml_ensure_array_value, toml_ensure_table_entry,
-    toml_ensure_vibe_pre_tool,
+    jsonc_hook_callbacks, jsonc_merge_hook_entries, jsonc_remove_rgt_hook_entries,
+    text_replace_block, toml_ensure_array_value, toml_ensure_table_entry,
+    toml_ensure_vibe_post_tool, toml_ensure_vibe_pre_tool, toml_remove_array_value,
+    toml_remove_vibe_pre_tool, yaml_ensure_list_value, yaml_read_list_values,
 };
 use serde_json::json;
 
@@ -399,4 +401,295 @@ fn shell_tokens_preserves_windows_paths() {
         identity,
         Some(("claude-code".to_string(), "post".to_string()))
     );
+}
+
+#[test]
+fn jsonc_remove_rgt_hook_entries_preserves_comments_and_user_entries() {
+    let input = r#"{
+  // keep this comment
+  "editor.fontSize": 14,
+  "github.copilot.chat.hooks": {
+    "PostToolUse": [
+      { "matcher": ".*", "hooks": [{ "type": "command", "command": "'/usr/local/bin/rgt' hook post --agent copilot --rgt-managed" }] }
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "rtk hook pre" }] },
+      { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": "'/usr/local/bin/rgt' hook pre --agent claude-code --rgt-managed" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": "'/usr/local/bin/rgt' hook post --agent claude-code --rgt-managed" }] }
+    ]
+  }
+}"#;
+    let (step1, changed1, empty1) =
+        jsonc_remove_rgt_hook_entries(input, &["github.copilot.chat.hooks", "PostToolUse"])
+            .unwrap();
+    assert!(changed1 && !empty1);
+    assert!(step1.contains("// keep this comment"));
+    assert!(step1.contains("\"editor.fontSize\": 14"));
+    assert!(!step1.contains("github.copilot.chat.hooks"));
+
+    let (step2, changed2, empty2) =
+        jsonc_remove_rgt_hook_entries(&step1, &["hooks", "PreToolUse"]).unwrap();
+    assert!(changed2 && !empty2);
+    assert!(step2.contains("rtk hook pre"));
+    assert!(!step2.contains("hook pre --agent claude-code"));
+    assert!(step2.contains("hook post --agent claude-code"));
+    jsonc_parser::parse_to_value(&step2, &Default::default()).expect("must remain valid JSONC");
+
+    // Standalone legacy file becomes effectively empty after stripping
+    let standalone = r#"{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"rgt hook pre --agent claude-code"}]}]}}"#;
+    let (_, changed_s, empty_s) =
+        jsonc_remove_rgt_hook_entries(standalone, &["hooks", "PreToolUse"]).unwrap();
+    assert!(changed_s && empty_s);
+}
+
+#[test]
+fn antigravity_named_hook_merges_and_inspects_without_touching_foreign_hooks() {
+    let existing = r#"{
+  // existing linter hook
+  "lint-checker": {
+    "PostToolUse": [
+      { "matcher": "run_command", "hooks": [{ "type": "command", "command": "./lint.sh" }] }
+    ]
+  }
+}"#;
+    let desired = json!({
+        "rgt": {
+            "PostToolUse": [{
+                "matcher": "view_file|read_file|run_command",
+                "hooks": [{ "type": "command", "command": "'/usr/local/bin/rgt' hook post --agent antigravity --rgt-managed", "timeout": 5 }]
+            }]
+        }
+    });
+    let (merged, changed) = jsonc_merge_hook_entries(existing, &desired).unwrap();
+    assert!(changed);
+    assert!(merged.contains("// existing linter hook"));
+    assert!(merged.contains("./lint.sh"));
+    let callbacks = jsonc_hook_callbacks(&merged).unwrap();
+    assert_eq!(callbacks.len(), 2);
+    assert!(callbacks
+        .iter()
+        .any(|c| c.hook_path == "rgt" && c.event == "PostToolUse" && c.nested_callback_group));
+}
+
+#[test]
+fn toml_vibe_post_tool_and_legacy_stripping_preserve_user_config() {
+    let legacy = "# comment\n[[pre_tool]]\nmatch = \"bash\"\ncommand = \"echo keep\"\n\n[[pre_tool]]\nmatch = \"bash\"\ncommand = \"rgt hook pre --agent vibe --rgt-managed\"\n";
+    let (stripped, changed, empty) = toml_remove_vibe_pre_tool(legacy).unwrap();
+    assert!(changed && !empty);
+    assert!(stripped.contains("# comment"));
+    assert!(stripped.contains("echo keep"));
+    assert!(!stripped.contains("rgt hook pre"));
+
+    let (post_toml, post_changed) = toml_ensure_vibe_post_tool(
+        "",
+        "'/usr/local/bin/rgt' hook post --agent vibe --rgt-managed",
+    )
+    .unwrap();
+    assert!(post_changed);
+    assert!(post_toml.contains("[[hooks]]"));
+    assert!(post_toml.contains("type = \"post_tool\""));
+    assert!(post_toml.contains("match = \"read_file|bash\""));
+    let (post_again, post_changed2) = toml_ensure_vibe_post_tool(
+        &post_toml,
+        "'/usr/local/bin/rgt' hook post --agent vibe --rgt-managed",
+    )
+    .unwrap();
+    assert!(!post_changed2);
+    assert_eq!(post_again, post_toml);
+
+    let (hermes_stripped, h_changed, h_empty) = toml_remove_array_value(
+        "[plugins]\nenabled = [\"rgt\"]\n",
+        &["plugins", "enabled"],
+        "rgt",
+    )
+    .unwrap();
+    assert!(h_changed && h_empty, "got: {hermes_stripped}");
+}
+
+#[test]
+fn yaml_list_editor_preserves_comments_supports_block_and_flow_and_rejects_invalid() {
+    let block = "# Hermes config\nmodel: gpt-5\nplugins:\n  # enabled plugins\n  enabled:\n    - git\nother: true\n";
+    let (out, changed) = yaml_ensure_list_value(block, "plugins", "enabled", "rgt").unwrap();
+    assert!(changed);
+    assert!(out.contains("# Hermes config"));
+    assert!(out.contains("# enabled plugins"));
+    assert!(out.contains("    - git\n    - rgt\n"));
+    assert!(out.contains("other: true"));
+    assert_eq!(
+        yaml_read_list_values(&out, "plugins", "enabled").unwrap(),
+        Some(vec!["git".to_string(), "rgt".to_string()])
+    );
+    let (out2, changed2) = yaml_ensure_list_value(&out, "plugins", "enabled", "rgt").unwrap();
+    assert!(!changed2);
+    assert_eq!(out2, out);
+
+    let flow = "plugins:\n  enabled: [git] # inline\n";
+    let (flow_out, flow_changed) =
+        yaml_ensure_list_value(flow, "plugins", "enabled", "rgt").unwrap();
+    assert!(flow_changed);
+    assert_eq!(flow_out, "plugins:\n  enabled: [git, rgt] # inline\n");
+    assert_eq!(
+        yaml_read_list_values(&flow_out, "plugins", "enabled").unwrap(),
+        Some(vec!["git".to_string(), "rgt".to_string()])
+    );
+
+    assert!(
+        yaml_ensure_list_value("plugins:\n\tenabled: []\n", "plugins", "enabled", "rgt").is_err()
+    );
+    assert!(
+        yaml_ensure_list_value("plugins:\n  enabled: rgt\n", "plugins", "enabled", "rgt").is_err()
+    );
+}
+
+#[test]
+fn yaml_list_editor_handles_empty_and_null_forms_and_rejects_invalid_scalars() {
+    for (label, input, initial_expected) in [
+        (
+            "empty mapping plugins: {}",
+            "# header\nplugins: {} # empty\nother: 1\n",
+            None,
+        ),
+        (
+            "null section plugins: null",
+            "# header\nplugins: null # none\nother: 1\n",
+            None,
+        ),
+        (
+            "tilde section plugins: ~",
+            "# header\nplugins: ~ # none\nother: 1\n",
+            None,
+        ),
+        (
+            "null list enabled: null",
+            "# header\nplugins:\n  enabled: null # empty list\nother: 1\n",
+            Some(Vec::new()),
+        ),
+        (
+            "tilde list enabled: ~",
+            "# header\nplugins:\n  enabled: ~ # empty list\nother: 1\n",
+            Some(Vec::new()),
+        ),
+    ] {
+        assert_eq!(
+            yaml_read_list_values(input, "plugins", "enabled").unwrap(),
+            initial_expected,
+            "{label}: unexpected initial read"
+        );
+        let (out, changed) = yaml_ensure_list_value(input, "plugins", "enabled", "rgt")
+            .unwrap_or_else(|e| panic!("{label}: unexpected error: {e}"));
+        assert!(changed, "{label}: expected change");
+        assert!(out.contains("# header"), "{label}: header comment lost");
+        assert!(out.contains("other: 1"), "{label}: sibling key lost");
+        assert_eq!(
+            yaml_read_list_values(&out, "plugins", "enabled").unwrap(),
+            Some(vec!["rgt".to_string()]),
+            "{label}: unexpected value after insert"
+        );
+        let (out2, changed2) = yaml_ensure_list_value(&out, "plugins", "enabled", "rgt").unwrap();
+        assert!(!changed2, "{label}: second call should be idempotent");
+        assert_eq!(out2, out, "{label}: output changed on idempotent call");
+    }
+
+    assert!(yaml_ensure_list_value("plugins: bad\n", "plugins", "enabled", "rgt").is_err());
+    assert!(
+        yaml_ensure_list_value("plugins:\n  enabled: {}\n", "plugins", "enabled", "rgt").is_err()
+    );
+    assert!(
+        yaml_ensure_list_value("plugins:\n  enabled: rgt\n", "plugins", "enabled", "rgt").is_err()
+    );
+
+    // Trailing comma in flow sequence must not become double comma
+    let trailing_comma = "plugins:\n  enabled: [other,] # keep\n";
+    let (tc_out, tc_changed) =
+        yaml_ensure_list_value(trailing_comma, "plugins", "enabled", "rgt").unwrap();
+    assert!(tc_changed);
+    assert!(!tc_out.contains(",,"));
+    assert_eq!(tc_out, "plugins:\n  enabled: [other, rgt] # keep\n");
+
+    // Malformed YAML outside `plugins:` must error rather than treating as MissingSection
+    for corrupt in [
+        "{{{invalid",
+        "model: [unterminated\n",
+        "- item\n",
+        "bare_line_without_colon\n",
+    ] {
+        assert!(
+            yaml_read_list_values(corrupt, "plugins", "enabled").is_err(),
+            "expected Err for corrupt YAML: {corrupt:?}"
+        );
+        assert!(
+            yaml_ensure_list_value(corrupt, "plugins", "enabled", "rgt").is_err(),
+            "expected Err when ensuring on corrupt YAML: {corrupt:?}"
+        );
+    }
+}
+
+#[test]
+fn jsonc_remove_preserves_interproperty_comments_commas_in_comments_and_array_comments() {
+    // 1. Non-last property removal preserves comment before next property and next's indentation
+    let inter_comment = r#"{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Read", "hooks": [{ "type": "command", "command": "rgt hook pre --agent claude-code --rgt-managed" }] }
+    ], // note, keep comma in comment
+    // user comment about PostToolUse
+    "PostToolUse": [
+      { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": "rgt hook post --agent claude-code --rgt-managed" }] }
+    ]
+  }
+}"#;
+    let (step1, changed1, empty1) =
+        jsonc_remove_rgt_hook_entries(inter_comment, &["hooks", "PreToolUse"]).unwrap();
+    assert!(changed1 && !empty1);
+    assert!(step1.contains("// user comment about PostToolUse"));
+    assert!(step1.contains("\n    \"PostToolUse\""));
+    jsonc_parser::parse_to_value(&step1, &Default::default()).expect("valid JSONC after non-last");
+
+    // 2. Last property removal preserves inline comment containing comma on previous property
+    let last_comment = r#"{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": "rgt hook post --agent claude-code --rgt-managed" }] }
+    ], // keep, please
+    "PreToolUse": [
+      { "matcher": "Read", "hooks": [{ "type": "command", "command": "rgt hook pre --agent claude-code --rgt-managed" }] }
+    ]
+  }
+}"#;
+    let (step2, changed2, empty2) =
+        jsonc_remove_rgt_hook_entries(last_comment, &["hooks", "PreToolUse"]).unwrap();
+    assert!(changed2 && !empty2);
+    assert!(step2.contains("// keep, please"));
+    jsonc_parser::parse_to_value(&step2, &Default::default()).expect("valid JSONC after last");
+
+    // 3. Array element removal preserves comments between kept elements
+    let arr_comments = r#"{
+  "hooks": {
+    "PreToolUse": [
+      // first user hook comment
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "rtk hook pre" }] },
+      { "matcher": "Read", "hooks": [{ "type": "command", "command": "rgt hook pre --agent claude-code --rgt-managed" }] },
+      // second user hook comment
+      { "matcher": "Edit", "hooks": [{ "type": "command", "command": "./custom.sh" }] }
+    ]
+  }
+}"#;
+    let (step3, changed3, empty3) =
+        jsonc_remove_rgt_hook_entries(arr_comments, &["hooks", "PreToolUse"]).unwrap();
+    assert!(changed3 && !empty3);
+    assert!(step3.contains("// first user hook comment"));
+    assert!(step3.contains("// second user hook comment"));
+    assert!(step3.contains("rtk hook pre"));
+    assert!(step3.contains("./custom.sh"));
+    assert!(!step3.contains("rgt hook pre"));
+    jsonc_parser::parse_to_value(&step3, &Default::default()).expect("valid JSONC after arr");
+
+    // 4. Trailing -EncodedCommand without argument must return false without panicking
+    assert!(!rgt::hooks::editor::is_rgt_command(
+        "powershell.exe -EncodedCommand"
+    ));
 }

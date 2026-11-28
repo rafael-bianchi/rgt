@@ -160,9 +160,11 @@ fn claude_merge_preserves_foreign_hooks_settings_and_comments() {
     assert!(content.contains("// RTK's own hook group — must survive"));
     assert!(content.contains("\"rtk hook post\""));
     assert!(content.contains("\"keybindings\": { \"esc\": \"stop\" }"));
-    assert!(content.contains("Read|Edit|Write|Bash"));
+    assert!(content.contains("\"Read|Bash\""));
+    assert!(!content.contains("Read|Edit|Write|Bash"));
+    assert!(!content.contains("\"PreToolUse\""));
     assert!(inspect_command_text(&content).contains(&format!("{} hook post", exe_prefix_json())));
-    assert!(inspect_command_text(&content).contains(&format!("{} hook pre", exe_prefix_json())));
+    assert!(!inspect_command_text(&content).contains(&format!("{} hook pre", exe_prefix_json())));
     assert!(
         !content.contains("\"rgt hook post\""),
         "must not use bare rgt"
@@ -201,40 +203,51 @@ fn cursor_merge_preserves_existing_entries_and_version() {
     let content = read(&hooks);
     assert!(content.contains("\"version\": 2"));
     assert!(content.contains("notify --done"));
+    assert!(content.contains("\"Shell|Read\""));
+    assert!(!content.contains("\"preToolUse\""));
     assert!(inspect_command_text(&content).contains(&format!("{} hook post", exe_prefix_json())));
-    assert!(inspect_command_text(&content).contains(&format!("{} hook pre", exe_prefix_json())));
+    assert!(!inspect_command_text(&content).contains(&format!("{} hook pre", exe_prefix_json())));
     assert!(!content.contains("\"rgt hook post\""));
     serde_json::from_str::<serde_json::Value>(&content).expect("must be valid JSON");
 }
 
 #[test]
-fn copilot_writer_merges_chat_hooks_into_user_settings() {
+fn copilot_writer_writes_rgt_json_and_strips_legacy_vscode_settings() {
     let dir = tempdir().unwrap();
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
 
-    // Pre-seed the user settings file with user-authored content.
+    // Pre-seed legacy user settings with user-authored content + old RGT Copilot hooks.
     let settings = config_dir.join("Code").join("User").join("settings.json");
     write(
         &settings,
-        "{\n  \"editor.fontSize\": 14,\n  \"github.copilot.chat.hooks\": { \"triggerNotifications\": true }\n}\n",
+        "{\n  \"editor.fontSize\": 14,\n  \"github.copilot.chat.hooks\": {\n    \"PostToolUse\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"\\\"/old/rgt\\\" hook post --agent copilot --rgt-managed\" }] }]\n  }\n}\n",
     );
 
     let report = run(&home, &config_dir, true, true, "copilot");
-    assert_eq!(configured(&report), vec!["copilot".to_string()]);
-
-    let content = read(&settings);
-    let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-    assert_eq!(parsed["editor.fontSize"], 14); // user content preserved
-    assert_eq!(
-        parsed["github.copilot.chat.hooks"]["triggerNotifications"],
-        true
+    assert!(
+        configured(&report).contains(&"copilot".to_string()),
+        "unexpected report: {:?}",
+        report.outcomes
     );
-    let hooks = &parsed["github.copilot.chat.hooks"]["PostToolUse"][0];
-    let cmd = hooks["hooks"][0]["command"].as_str().unwrap();
+
+    // User VS Code settings kept unrelated keys and backed up + stripped legacy hooks.
+    let user_content = read(&settings);
+    let user_parsed: serde_json::Value = serde_json::from_str(&user_content).unwrap();
+    assert_eq!(user_parsed["editor.fontSize"], 14);
+    assert!(user_parsed.get("github.copilot.chat.hooks").is_none());
+    assert!(settings.with_file_name("settings.json.rgt.bak").exists());
+
+    // Dedicated ~/.copilot/hooks/rgt.json carries version 1 + postToolUse.
+    let rgt_json = read(&home.join(".copilot/hooks/rgt.json"));
+    let parsed: serde_json::Value = serde_json::from_str(&rgt_json).unwrap();
+    assert_eq!(parsed["version"], 1);
+    let entry = &parsed["hooks"]["postToolUse"][0];
+    assert_eq!(entry["type"], "command");
+    assert_eq!(entry["timeout"], 5);
     assert_eq!(
-        cmd,
+        entry["command"].as_str().unwrap(),
         rgt::hooks::installer::direct_hook_command_for_platform(
             &injected_exe(),
             "post",
@@ -245,32 +258,51 @@ fn copilot_writer_merges_chat_hooks_into_user_settings() {
 }
 
 #[test]
-fn hermes_config_keeps_other_plugins_and_single_table() {
+fn copilot_conflicts_when_rgt_json_is_non_rgt_or_incompatible() {
     let dir = tempdir().unwrap();
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-    let config = home.join(".hermes").join("config.toml");
+    let hooks_json = dir.path().join(".github/hooks/rgt.json");
+    let custom = "{\n  \"version\": 1,\n  \"hooks\": {\n    \"postToolUse\": [{ \"type\": \"command\", \"command\": \"echo custom\" }]\n  }\n}\n";
+    write(&hooks_json, custom);
+
+    let report = run(&home, &config_dir, false, true, "copilot");
+    assert_eq!(failed(&report), vec!["copilot"]);
+    assert!(matches!(
+        report.outcomes.as_slice(),
+        [AgentOutcome::Conflict { .. }]
+    ));
+    assert_eq!(read(&hooks_json), custom);
+}
+
+#[test]
+fn hermes_config_keeps_other_plugins_and_strips_legacy_toml() {
+    let dir = tempdir().unwrap();
+    let _guard = set_cwd(dir.path());
+    let home = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+    let config_yaml = home.join(".hermes").join("config.yaml");
+    let legacy_toml = home.join(".hermes").join("config.toml");
 
     write(
-        &config,
-        "# user comment\n[plugins]\nenabled = [  # keep me\n  \"git\",\n]\n",
+        &config_yaml,
+        "# user comment\nplugins:\n  enabled:\n    - git\n",
     );
+    write(&legacy_toml, "[plugins]\nenabled = [\"git\", \"rgt\"]\n");
 
     let report = run(&home, &config_dir, true, false, "hermes");
-    assert_eq!(configured(&report), vec!["hermes".to_string()]);
+    assert!(configured(&report).contains(&"hermes".to_string()));
 
-    let content = read(&config);
-    assert!(content.contains("# user comment"));
-    assert!(content.contains("# keep me"));
-    assert!(content.contains("\"git\""));
-    assert!(content.contains("\"rgt\""));
-    assert_eq!(
-        content.matches("[plugins]").count(),
-        1,
-        "no duplicate table"
-    );
-    let _: toml_edit::DocumentMut = content.parse().expect("must parse as TOML");
+    let yaml_content = read(&config_yaml);
+    assert!(yaml_content.contains("# user comment"));
+    assert!(yaml_content.contains("- git"));
+    assert!(yaml_content.contains("- rgt"));
+
+    let toml_content = read(&legacy_toml);
+    assert!(toml_content.contains("\"git\""));
+    assert!(!toml_content.contains("\"rgt\""));
+    assert!(legacy_toml.with_file_name("config.toml.rgt.bak").exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -290,12 +322,15 @@ fn existing_four_agents_write_with_markers() {
     run(&home, &config_dir, true, true, "windsurf");
 
     let claude = read(&home.join(".claude").join("settings.json"));
-    assert!(claude.contains("Read|Edit|Write|Bash"));
+    assert!(claude.contains("\"Read|Bash\""));
+    assert!(!claude.contains("PreToolUse"));
     assert!(inspect_command_text(&claude).contains(&format!("{} hook post", exe_prefix_json())));
-    assert!(inspect_command_text(&claude).contains(&format!("{} hook pre", exe_prefix_json())));
+    assert!(!inspect_command_text(&claude).contains(&format!("{} hook pre", exe_prefix_json())));
     serde_json::from_str::<serde_json::Value>(&claude).unwrap();
 
     let cursor = read(&home.join(".cursor").join("hooks.json"));
+    assert!(cursor.contains("\"Shell|Read\""));
+    assert!(!cursor.contains("preToolUse"));
     assert!(inspect_command_text(&cursor).contains(&format!("{} hook post", exe_prefix_json())));
     serde_json::from_str::<serde_json::Value>(&cursor).unwrap();
 
@@ -334,39 +369,60 @@ fn copilot_writer_creates_cli_rules_file() {
 }
 
 #[test]
-fn gemini_writer_creates_hooks_toml() {
+fn gemini_writer_creates_settings_json_and_removes_legacy_hooks_toml() {
     let dir = tempdir().unwrap();
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-
-    let report = run(&home, &config_dir, true, true, "gemini");
-    assert_eq!(configured(&report), vec!["gemini".to_string()]);
-
-    let toml = read(&home.join(".gemini").join("hooks.toml"));
-    assert!(toml.contains("[PostToolUse]"));
-    assert!(
-        inspect_command_text(&toml).contains(&format!("{} hook post --agent gemini", exe_prefix()))
+    let legacy_toml = home.join(".gemini").join("hooks.toml");
+    write(
+        &legacy_toml,
+        "[PostToolUse]\ncommand = \"\\\"/old/rgt\\\" hook post --agent gemini --rgt-managed\"\n",
     );
-    let _: toml_edit::DocumentMut = toml.parse().unwrap();
+
+    let report = run(&home, &config_dir, true, false, "gemini");
+    assert!(configured(&report).contains(&"gemini".to_string()));
+    assert!(!legacy_toml.exists());
+    assert!(legacy_toml.with_file_name("hooks.toml.rgt.bak").exists());
+
+    let settings = read(&home.join(".gemini").join("settings.json"));
+    let parsed: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(
+        parsed["hooks"]["AfterTool"][0]["matcher"],
+        "read_file|run_shell_command"
+    );
+    let cmd = parsed["hooks"]["AfterTool"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        inspect_command_text(cmd).contains(&format!("{} hook post --agent gemini", exe_prefix()))
+    );
 }
 
 #[test]
-fn vibe_writer_creates_hooks_toml_and_loaded_guidance() {
+fn vibe_writer_creates_hooks_toml_and_strips_legacy_pre_tool() {
     let dir = tempdir().unwrap();
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
+    let legacy_config = home.join(".vibe").join("config.toml");
+    write(
+        &legacy_config,
+        "[[pre_tool]]\nmatch = \"bash\"\ncommand = \"\\\"/old/rgt\\\" hook pre --agent vibe --rgt-managed\"\nstrict = false\n",
+    );
 
-    let report = run(&home, &config_dir, true, true, "vibe");
-    assert_eq!(configured(&report), vec!["vibe".to_string()]);
+    let report = run(&home, &config_dir, true, false, "vibe");
+    assert!(configured(&report).contains(&"vibe".to_string()));
+    assert!(!legacy_config.exists());
+    assert!(legacy_config.with_file_name("config.toml.rgt.bak").exists());
 
     let toml = read(&home.join(".vibe").join("hooks.toml"));
-    assert!(toml.contains("[[pre_tool]]"));
-    assert!(toml.contains("match = \"bash\""));
+    assert!(toml.contains("[[hooks]]"));
+    assert!(toml.contains("type = \"post_tool\""));
+    assert!(toml.contains("match = \"read_file|bash\""));
     assert!(toml.contains("strict = false"));
     assert!(
-        inspect_command_text(&toml).contains(&format!("{} hook pre --agent vibe", exe_prefix()))
+        inspect_command_text(&toml).contains(&format!("{} hook post --agent vibe", exe_prefix()))
     );
     let _: toml_edit::DocumentMut = toml.parse().unwrap();
 
@@ -409,6 +465,7 @@ fn pi_writer_project_and_global() {
 
     run(&home, &config_dir, false, true, "pi");
     let project_ext = read(&PathBuf::from(".pi").join("extensions").join("rgt.ts"));
+    assert!(project_ext.contains("export default function (pi)"));
     assert_thin_glue(&project_ext, "pi");
 
     run(&home, &config_dir, true, true, "pi");
@@ -419,6 +476,7 @@ fn pi_writer_project_and_global() {
             .join("extensions")
             .join("rgt.ts"),
     );
+    assert!(global_ext.contains("export default function (pi)"));
     assert_thin_glue(&global_ext, "pi");
 }
 
@@ -428,22 +486,41 @@ fn hermes_writer_creates_plugin_and_enables_it() {
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
+    let legacy_py = home.join(".hermes/plugins/rgt/plugin.py");
+    write(
+        &legacy_py,
+        "# RGT-managed integration. rgt init may safely replace this file.\ndef post_tool_call(args):\n    pass\n",
+    );
 
     let report = run(&home, &config_dir, true, true, "hermes");
-    assert_eq!(configured(&report), vec!["hermes".to_string()]);
+    assert!(configured(&report).contains(&"hermes".to_string()));
+    assert!(!legacy_py.exists());
+    assert!(legacy_py.with_file_name("plugin.py.rgt.bak").exists());
 
     let plugin = read(
         &home
             .join(".hermes")
             .join("plugins")
             .join("rgt")
-            .join("plugin.py"),
+            .join("__init__.py"),
     );
+    assert!(plugin.contains("def register(ctx):"));
+    assert!(plugin.contains("post_tool_call"));
     assert_thin_glue(&plugin, "hermes");
 
-    let config = read(&home.join(".hermes").join("config.toml"));
-    assert!(config.contains("plugins"));
-    assert!(config.contains("\"rgt\""));
+    let yaml = read(
+        &home
+            .join(".hermes")
+            .join("plugins")
+            .join("rgt")
+            .join("plugin.yaml"),
+    );
+    assert!(yaml.contains("provides_hooks:"));
+    assert!(yaml.contains("- post_tool_call"));
+
+    let config = read(&home.join(".hermes").join("config.yaml"));
+    assert!(config.contains("plugins:"));
+    assert!(config.contains("rgt"));
 }
 
 #[test]
@@ -454,9 +531,13 @@ fn rules_writers_create_files() {
     let config_dir = dir.path().join("config");
 
     run(&home, &config_dir, false, true, "cline");
-    assert!(read(&PathBuf::from(".clinerules")).contains("## RGT Integration"));
+    assert!(read(&PathBuf::from(".clinerules/rgt.md")).contains("## RGT Integration"));
+    let cline_hook = rgt::hooks::paths::cline_hook_path(&home, false);
+    assert!(read(&cline_hook).contains("--agent cline --rgt-managed"));
 
     run(&home, &config_dir, false, true, "antigravity");
+    let ag_hooks = read(&PathBuf::from(".agents/hooks.json"));
+    assert!(ag_hooks.contains("\"PostToolUse\""));
     let ag = read(
         &PathBuf::from(".agents")
             .join("rules")
@@ -496,15 +577,21 @@ fn all_installed_instruction_artifacts_teach_the_full_feature_set() {
     let config_dir = dir.path().join("config");
 
     run(&home, &config_dir, false, true, "cline");
-    let cline = read(&PathBuf::from(".clinerules"));
-    assert!(cline.contains("doctor"), ".clinerules must mention doctor");
-    assert!(cline.contains("rgt gc"), ".clinerules must mention rgt gc");
+    let cline = read(&PathBuf::from(".clinerules/rgt.md"));
+    assert!(
+        cline.contains("doctor"),
+        ".clinerules/rgt.md must mention doctor"
+    );
+    assert!(
+        cline.contains("rgt gc"),
+        ".clinerules/rgt.md must mention rgt gc"
+    );
     assert!(
         cline.contains("number-format"),
-        ".clinerules must mention --number-format"
+        ".clinerules/rgt.md must mention --number-format"
     );
     assert!(cline.contains("rgt record <file>"));
-    assert_teaches_temporal_and_turtle(&cline, ".clinerules");
+    assert_teaches_temporal_and_turtle(&cline, ".clinerules/rgt.md");
     assert!(cline.contains("<!-- /RGT Integration -->"));
 
     run(&home, &config_dir, false, true, "antigravity");
@@ -622,7 +709,11 @@ fn copilot_writer_respects_global_and_project_scope() {
     let report = run(&home, &config_dir, false, true, "copilot");
     assert!(configured(&report).contains(&"copilot".to_string()));
     assert!(dir.path().join(".github/copilot-instructions.md").exists());
-    assert!(dir.path().join(".vscode/settings.json").exists());
+    assert!(dir.path().join(".github/hooks/rgt.json").exists());
+    assert!(
+        !dir.path().join(".vscode/settings.json").exists(),
+        "project init must use dedicated .github/hooks/rgt.json instead of .vscode/settings.json"
+    );
     assert!(
         !config_dir.join("Code/User/settings.json").exists(),
         "project init must not touch global user settings"
@@ -633,7 +724,7 @@ fn copilot_writer_respects_global_and_project_scope() {
     std::env::set_current_dir(dir_global.path()).unwrap();
     let report_global = run(&home, &config_dir, true, true, "copilot");
     assert!(configured(&report_global).contains(&"copilot".to_string()));
-    assert!(config_dir.join("Code/User/settings.json").exists());
+    assert!(home.join(".copilot/hooks/rgt.json").exists());
     assert!(
         !dir_global
             .path()
@@ -653,12 +744,12 @@ fn gemini_and_vibe_writers_respect_project_scope() {
     // Project scope: global = false
     run(&home, &config_dir, false, true, "gemini");
     assert!(
-        dir.path().join(".gemini/hooks.toml").exists(),
-        "project init must write project .gemini/hooks.toml"
+        dir.path().join(".gemini/settings.json").exists(),
+        "project init must write project .gemini/settings.json"
     );
     assert!(
-        !home.join(".gemini/hooks.toml").exists(),
-        "project init must not write home .gemini/hooks.toml"
+        !home.join(".gemini/settings.json").exists(),
+        "project init must not write home .gemini/settings.json"
     );
 
     run(&home, &config_dir, false, true, "vibe");
@@ -698,7 +789,7 @@ fn guidance_agents_global_scope_writes_to_home() {
             "{agent} global init must not write to CWD"
         );
         assert!(
-            !dir.path().join(".clinerules").exists(),
+            !dir.path().join(".clinerules/rgt.md").exists(),
             "{agent} global init must not write to CWD"
         );
         assert!(
@@ -735,7 +826,7 @@ fn force_overwrites_conflicting_rules() {
         configured(&report3).contains(&"cline".to_string()),
         "force init must re-configure even when already current"
     );
-    let cline_rules = dir.path().join(".clinerules");
+    let cline_rules = dir.path().join(".clinerules/rgt.md");
     let content = read(&cline_rules);
     assert!(content.contains(rgt::hooks::glue::RGT_MARKER));
 }
@@ -850,18 +941,26 @@ fn backup_created_before_any_write_to_existing_file() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn rerun_without_force_is_idempotent_for_toml() {
+fn rerun_without_force_is_idempotent_for_gemini_and_vibe() {
     let dir = tempdir().unwrap();
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
 
     run(&home, &config_dir, true, true, "gemini");
-    let first = read(&home.join(".gemini").join("hooks.toml"));
+    let first_gemini = read(&home.join(".gemini").join("settings.json"));
+    let report_gemini = run(&home, &config_dir, true, false, "gemini");
+    assert!(skipped(&report_gemini).contains(&"gemini".to_string()));
+    assert_eq!(
+        read(&home.join(".gemini").join("settings.json")),
+        first_gemini
+    );
 
-    let report = run(&home, &config_dir, true, false, "gemini");
-    assert!(skipped(&report).contains(&"gemini".to_string()));
-    assert_eq!(read(&home.join(".gemini").join("hooks.toml")), first);
+    run(&home, &config_dir, true, true, "vibe");
+    let first_vibe = read(&home.join(".vibe").join("hooks.toml"));
+    let report_vibe = run(&home, &config_dir, true, false, "vibe");
+    assert!(skipped(&report_vibe).contains(&"vibe".to_string()));
+    assert_eq!(read(&home.join(".vibe").join("hooks.toml")), first_vibe);
 }
 
 #[test]
@@ -872,11 +971,11 @@ fn rules_file_appends_once_not_duplicated() {
     let config_dir = dir.path().join("config");
 
     run(&home, &config_dir, false, true, "cline");
-    let first = read(&PathBuf::from(".clinerules"));
+    let first = read(&PathBuf::from(".clinerules/rgt.md"));
 
     let report = run(&home, &config_dir, false, false, "cline");
     assert!(skipped(&report).contains(&"cline".to_string()));
-    assert_eq!(read(&PathBuf::from(".clinerules")), first);
+    assert_eq!(read(&PathBuf::from(".clinerules/rgt.md")), first);
     assert_eq!(first.matches("## RGT Integration").count(), 1);
 }
 
@@ -886,7 +985,7 @@ fn force_replaces_rgt_block_preserving_user_content_below() {
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-    let rules_file = PathBuf::from(".clinerules");
+    let rules_file = PathBuf::from(".clinerules/rgt.md");
 
     // RGT block (with end marker) followed by user-authored notes.
     write(
@@ -912,13 +1011,13 @@ fn normal_init_repairs_a_recognized_old_instruction_block_with_backup() {
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-    let rules = PathBuf::from(".clinerules");
+    let rules = PathBuf::from(".clinerules/rgt.md");
     let legacy = "# Team rules\n## RGT Integration\nold instructions\n<!-- /RGT Integration -->\n# Keep below\nuser text\n";
     write(&rules, legacy);
 
     let report = run(&home, &config_dir, false, false, "cline");
     assert!(configured(&report).contains(&"cline".to_string()));
-    assert_eq!(read(&rules.with_file_name(".clinerules.rgt.bak")), legacy);
+    assert_eq!(read(&rules.with_file_name("rgt.md.rgt.bak")), legacy);
     let migrated = read(&rules);
     assert!(!migrated.contains("old instructions"));
     assert!(migrated.contains("# Team rules"));
@@ -931,7 +1030,7 @@ fn force_on_legacy_block_without_end_marker_errors_and_untouches() {
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-    let rules_file = PathBuf::from(".clinerules");
+    let rules_file = PathBuf::from(".clinerules/rgt.md");
 
     let legacy = "## RGT Integration\nSTALE CONTENT\nuser notes\n";
     write(&rules_file, legacy);
@@ -946,7 +1045,7 @@ fn force_on_legacy_block_without_end_marker_errors_and_untouches() {
         })
         .expect("cline must fail on a legacy block");
     assert!(
-        reason.contains(".clinerules"),
+        reason.contains("rgt.md"),
         "reason must name the file: {reason}"
     );
     assert!(reason.contains("end marker"));
@@ -963,7 +1062,7 @@ fn malformed_legacy_block_without_force_reports_conflict_and_is_not_modified() {
     let _guard = set_cwd(dir.path());
     let home = dir.path().join("home");
     let config_dir = dir.path().join("config");
-    let rules_file = PathBuf::from(".clinerules");
+    let rules_file = PathBuf::from(".clinerules/rgt.md");
 
     let legacy = "## RGT Integration\nSTALE CONTENT\n";
     write(&rules_file, legacy);
@@ -1006,7 +1105,7 @@ fn init_no_agent_configures_all_detected() {
     write(&home.join(".claude").join("settings.json"), "{}");
     write(&home.join(".vibe").join("hooks.toml"), "");
     write(&PathBuf::from(".kilocode").join("rules").join("x"), "");
-    write(&PathBuf::from(".clinerules"), "# rules\n");
+    write(&PathBuf::from(".clinerules/rgt.md"), "# rules\n");
     write(
         &config_dir.join("Code").join("User").join("settings.json"),
         "{\"github.copilot.enable\": true}",
@@ -1135,7 +1234,7 @@ fn vibe_init_registration_is_current_in_doctor_and_idempotent() {
     assert_eq!(configured(&first), vec!["vibe".to_string()]);
     let hooks_path = home.join(".vibe/hooks.toml");
     let installed = read(&hooks_path);
-    assert!(inspect_command_text(&installed).contains("hook pre --agent vibe"));
+    assert!(inspect_command_text(&installed).contains("hook post --agent vibe"));
 
     let registrations = rgt::hooks::registration::inspect_local_registrations(&home, &config_dir);
     let vibe = registrations
@@ -1148,11 +1247,11 @@ fn vibe_init_registration_is_current_in_doctor_and_idempotent() {
     );
     assert_eq!(
         vibe.capture_tier,
-        rgt::hooks::registration::CaptureTier::InstructionOnly
+        rgt::hooks::registration::CaptureTier::ConfiguredUnverified
     );
     assert!(vibe
         .event_phases
-        .contains(&rgt::hooks::registration::EventPhase::Before));
+        .contains(&rgt::hooks::registration::EventPhase::After));
 
     let second = detect_and_configure_hooks_with_config_and_exe(
         &home,
@@ -1297,11 +1396,7 @@ fn native_json_surface_migrations_keep_unrelated_settings_and_are_idempotent() {
         let upgraded: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(upgraded["settings"]["keep"], true, "{agent}");
-        let expected_callbacks = if matches!(agent, "claude-code" | "cursor") {
-            2
-        } else {
-            1
-        };
+        let expected_callbacks = if agent == "copilot" { 0 } else { 1 };
         assert_eq!(
             count_managed_commands(&upgraded),
             expected_callbacks,
@@ -1450,7 +1545,7 @@ fn instructions_carry_non_text_source_instruction_once() {
     let cases: Vec<(PathBuf, &str)> = vec![
         (PathBuf::from("AGENTS.md"), "codex"),
         (PathBuf::from(".windsurfrules"), "windsurf"),
-        (PathBuf::from(".clinerules"), "cline"),
+        (PathBuf::from(".clinerules/rgt.md"), "cline"),
         (
             PathBuf::from(".agents/rules/antigravity-rgt-rules.md"),
             "antigravity",
@@ -1660,6 +1755,225 @@ fn restart_reminder_false_when_all_skipped() {
         ],
     };
     assert!(!rgt::cli::needs_restart_reminder(&report));
+}
+
+#[test]
+fn claude_and_cursor_strip_legacy_pre_tool_hooks_with_backup() {
+    let dir = tempdir().unwrap();
+    let _guard = set_cwd(dir.path());
+    let home = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+
+    let claude_settings = home.join(".claude/settings.json");
+    let claude_legacy = r#"{
+  "hooks": {
+    "PostToolUse": [{ "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": "\"/old/rgt\" hook post --agent claude-code --rgt-managed" }] }],
+    "PreToolUse": [{ "matcher": "Read|Edit|Write|Bash", "hooks": [{ "type": "command", "command": "\"/old/rgt\" hook pre --agent claude-code --rgt-managed" }] }]
+  }
+}"#;
+    write(&claude_settings, claude_legacy);
+
+    let cursor_hooks = home.join(".cursor/hooks.json");
+    let cursor_legacy = r#"{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [{ "matcher": "Shell", "command": "\"/old/rgt\" hook pre --agent cursor --rgt-managed" }],
+    "postToolUse": [{ "matcher": "Shell", "command": "\"/old/rgt\" hook post --agent cursor --rgt-managed" }]
+  }
+}"#;
+    write(&cursor_hooks, cursor_legacy);
+
+    let cr = run(&home, &config_dir, true, false, "claude-code");
+    assert!(matches!(
+        cr.outcomes.as_slice(),
+        [AgentOutcome::Migrated { .. }]
+    ));
+    assert!(claude_settings
+        .with_file_name("settings.json.rgt.bak")
+        .exists());
+    let claude_after: serde_json::Value = serde_json::from_str(&read(&claude_settings)).unwrap();
+    assert!(claude_after["hooks"].get("PreToolUse").is_none());
+    assert_eq!(
+        claude_after["hooks"]["PostToolUse"][0]["matcher"],
+        "Read|Bash"
+    );
+
+    let cur = run(&home, &config_dir, true, false, "cursor");
+    assert!(matches!(
+        cur.outcomes.as_slice(),
+        [AgentOutcome::Migrated { .. }]
+    ));
+    assert!(cursor_hooks.with_file_name("hooks.json.rgt.bak").exists());
+    let cursor_after: serde_json::Value = serde_json::from_str(&read(&cursor_hooks)).unwrap();
+    assert!(cursor_after["hooks"].get("preToolUse").is_none());
+    assert_eq!(
+        cursor_after["hooks"]["postToolUse"][0]["matcher"],
+        "Shell|Read"
+    );
+}
+
+#[test]
+fn us3_cline_native_hooks_migration_and_conflicts_and_antigravity_global_paths() {
+    let dir = tempdir().unwrap();
+    let _guard = set_cwd(dir.path());
+    let home = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+
+    // 1. Cline POSIX and Windows glue framing checks
+    let posix = rgt::hooks::glue::cline_posix_hook("/usr/local/bin/rgt");
+    assert!(posix.contains("#!/bin/sh"));
+    assert!(posix.contains("sleep 0.8"));
+    assert!(posix.contains("--agent cline --rgt-managed"));
+    assert!(posix.trim_end().ends_with("exit 0"));
+
+    let win = rgt::hooks::glue::cline_windows_hook("C:\\RGT\\rgt.exe");
+    assert!(win.contains("ElapsedMilliseconds -lt 800"));
+    assert!(win.contains("hook post --agent cline --rgt-managed"));
+    assert!(win.trim_end().ends_with("exit 0"));
+
+    // 2. RGT-only regular `.clinerules` file migrates cleanly with backup
+    let legacy_file = dir.path().join(".clinerules");
+    let legacy_content = "## RGT Integration\nold content\n<!-- /RGT Integration -->\n";
+    write(&legacy_file, legacy_content);
+
+    let cline_mig = run(&home, &config_dir, false, false, "cline");
+    assert!(configured(&cline_mig).contains(&"cline".to_string()));
+    assert!(dir.path().join(".clinerules.rgt.bak").exists());
+    assert!(legacy_file.is_dir());
+    let hook_file = rgt::hooks::paths::cline_hook_path(&home, false);
+    assert!(hook_file.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&hook_file).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "POSIX Cline hook must be executable");
+    }
+
+    // 3. Custom non-RGT hook script is preserved as Conflict
+    let custom_script = "#!/bin/sh\necho user-hook\n";
+    write(&hook_file, custom_script);
+    let conflict = run(&home, &config_dir, false, true, "cline");
+    assert_eq!(failed(&conflict), vec!["cline"]);
+    assert_eq!(read(&hook_file), custom_script);
+
+    // 4. User-owned regular `.clinerules` file in a separate dir yields Conflict untouched
+    let dir2 = tempdir().unwrap();
+    let _g2 = std::env::set_current_dir(dir2.path());
+    let home2 = dir2.path().join("home");
+    let cfg2 = dir2.path().join("config");
+    let user_rules = dir2.path().join(".clinerules");
+    write(&user_rules, "# Team custom cline rules\nkeep me\n");
+    let clash = run(&home2, &cfg2, false, true, "cline");
+    assert!(matches!(
+        clash.outcomes.as_slice(),
+        [AgentOutcome::Conflict { .. }]
+    ));
+    assert_eq!(read(&user_rules), "# Team custom cline rules\nkeep me\n");
+
+    // 5. Antigravity global init writes `~/.gemini/config/hooks.json` & `~/.gemini/config/rules/`
+    // and cleans up legacy `~/.agents/rules/antigravity-rgt-rules.md`.
+    let legacy_ag = home2.join(".agents/rules/antigravity-rgt-rules.md");
+    write(
+        &legacy_ag,
+        "# RGT Integration\nold global\n<!-- /RGT Integration -->\n",
+    );
+    let ag = run(&home2, &cfg2, true, false, "antigravity");
+    assert!(configured(&ag).contains(&"antigravity".to_string()));
+    assert!(!legacy_ag.exists());
+    assert!(legacy_ag
+        .with_file_name("antigravity-rgt-rules.md.rgt.bak")
+        .exists());
+    let ag_hooks: serde_json::Value =
+        serde_json::from_str(&read(&home2.join(".gemini/config/hooks.json"))).unwrap();
+    assert!(ag_hooks["rgt"].get("SessionStart").is_none());
+    assert!(ag_hooks["rgt"]["PostToolUse"][0]["matcher"]
+        .as_str()
+        .unwrap()
+        .contains("view_file"));
+    assert!(home2
+        .join(".gemini/config/rules/antigravity-rgt-rules.md")
+        .exists());
+}
+
+#[test]
+fn gemini_flat_after_tool_migrates_in_place_to_nested_matcher_with_backup() {
+    let dir = tempdir().unwrap();
+    let _guard = set_cwd(dir.path());
+    let home = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+
+    let gemini_settings = dir.path().join(".gemini/settings.json");
+    let flat_legacy = r#"{
+  "theme": "dark",
+  "hooks": {
+    "AfterTool": [
+      { "type": "command", "command": "\"/old/rgt\" hook post --agent gemini --rgt-managed" }
+    ]
+  }
+}"#;
+    write(&gemini_settings, flat_legacy);
+
+    let report = run(&home, &config_dir, false, false, "gemini");
+    assert!(
+        matches!(report.outcomes.as_slice(), [AgentOutcome::Migrated { .. }]),
+        "expected Migrated outcome, got {:?}",
+        report.outcomes
+    );
+    assert!(gemini_settings
+        .with_file_name("settings.json.rgt.bak")
+        .exists());
+    let after: serde_json::Value = serde_json::from_str(&read(&gemini_settings)).unwrap();
+    assert_eq!(after["theme"], "dark");
+    assert_eq!(
+        after["hooks"]["AfterTool"][0]["matcher"],
+        "read_file|run_shell_command"
+    );
+    assert_eq!(
+        after["hooks"]["AfterTool"][0]["hooks"][0]["type"],
+        "command"
+    );
+    assert!(after["hooks"]["AfterTool"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("--agent gemini --rgt-managed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cline_chmod_only_does_not_report_missing_backup_and_antigravity_strip_preserves_newlines() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let _guard = set_cwd(dir.path());
+    let home = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+
+    // 1. Cline chmod-only repair must not report a nonexistent .rgt.bak file
+    run(&home, &config_dir, false, false, "cline");
+    let hook_file = rgt::hooks::paths::cline_hook_path(&home, false);
+    std::fs::set_permissions(&hook_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let chmod_report = run(&home, &config_dir, false, false, "cline");
+    match chmod_report.outcomes.as_slice() {
+        [AgentOutcome::Migrated { backups, .. }] => {
+            assert!(
+                backups.is_empty(),
+                "chmod-only repair must not invent a nonexistent .rgt.bak path: {backups:?}"
+            );
+        }
+        other => panic!("expected Migrated outcome on chmod repair, got {other:?}"),
+    }
+    let repaired_mode = std::fs::metadata(&hook_file).unwrap().permissions().mode();
+    assert_ne!(repaired_mode & 0o111, 0);
+
+    // 2. Antigravity global legacy strip preserves newline between user text above and below block
+    let legacy_ag = home.join(".agents/rules/antigravity-rgt-rules.md");
+    write(
+        &legacy_ag,
+        "User line above\n\n# RGT Integration\nold global\n<!-- /RGT Integration -->\n\nUser line below\n",
+    );
+    run(&home, &config_dir, true, false, "antigravity");
+    let stripped = read(&legacy_ag);
+    assert_eq!(stripped, "User line above\n\nUser line below\n");
 }
 
 #[test]

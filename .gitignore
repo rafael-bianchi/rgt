@@ -48,3 +48,4 @@ specs/*
 !specs/051-comprehensive-review-remediation/
 !specs/052-adversarial-review-remediation/
 !specs/053-critical-review-remediation/
+!specs/054-harness-hook-modernization/

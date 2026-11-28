@@ -52,7 +52,7 @@ Agents reason from changing files and can make arithmetic mistakes. RGT tracks t
 | `rgt status` | Reports total, active, and stale nodes, showing which values are still trustworthy |
 | `rgt derive` | Verifies an agent-computed value against its parents **before** recording it |
 | `rgt query <id>` | Traces a value's lineage back to its source files |
-| `rgt graph` | Exports the dependency DAG (text, Mermaid, or DOT) |
+| `rgt graph` | Exports the dependency DAG (text, Mermaid, DOT, or Turtle) |
 | `rgt hook` | Passive capture for supported completed-read paths; other clients use manual recording guidance |
 
 ## Why Provenance Tracking Matters
@@ -264,8 +264,8 @@ Turtle export is limited to 10,000 recorded values, 30,000 derivation edges,
 pre-write error produces no Turtle on stdout. Uncertain derivation groups keep
 their direct parent links but omit the activity and consolidated operation or
 expression claims, with a warning on stderr. Capture activities record which
-of the nine event-capable hook/plugin agents captured a value; they do not
-claim source authorship or derivation responsibility. Other graph formats
+hook/plugin integration captured a value; they do not claim source authorship
+or derivation responsibility. Other graph formats
 retain their existing output and have no new Turtle limits.
 
 `rgt gc` removes **obsolete nodes** — values marked stale that nothing derives from — and reports how many it removed. It never touches non-stale nodes or anything still depended on. `rgt gc --vacuum` additionally reclaims freed disk pages with SQLite `VACUUM` (opt-in; the default run only deletes rows).
@@ -300,6 +300,7 @@ Query keeps its existing `value`, adds exact `duration_seconds` as a decimal str
 | `record_values` | Record values from file content |
 | `verify_only` | Verify a derivation without recording |
 | `derive_and_verify` | Verify a derivation, then record it |
+| `export_graph` | Export the dependency graph in text, mermaid, dot, or ttl format |
 
 Configure your MCP client to launch it as a stdio subprocess in your project directory, e.g.:
 
@@ -319,19 +320,20 @@ RGT writes a native registration, plugin, or instructions for 13 AI coding tools
 
 | Tool | Install | Method |
 |------|---------|--------|
-| **Claude Code** | `rgt init -g` | PreToolUse/PostToolUse hook (`settings.json`); full-content read paths are unverified |
-| **Cursor** | `rgt init -g --agent cursor` | pre/postToolUse hook (`hooks.json`); automatic read capture unverified |
-| **GitHub Copilot (VS Code)** | `rgt init -g --agent copilot` | Copilot Chat hook registration; automatic read capture unverified |
-| **GitHub Copilot CLI** | `rgt init -g --agent copilot` | Instructions file (Copilot CLI config dir) |
-| **Gemini CLI** | `rgt init -g --agent gemini` | `~/.gemini/hooks.toml` PostToolUse |
-| **Mistral Vibe** | `rgt init -g --agent vibe` | `pre_tool` hook (`hooks.toml`) + loaded `AGENTS.md` guidance |
-| **OpenCode** | `rgt init -g --agent opencode` | TypeScript plugin |
-| **Pi** | `rgt init --agent pi` (or `-g`) | TypeScript extension + loaded project or user guidance |
-| **Hermes** | `rgt init --agent hermes` | Python plugin + `plugins.enabled` + project context guidance |
+| **Claude Code** | `rgt init -g` | Native `PostToolUse` (`Read\|Bash`) hook in `settings.json` + `CLAUDE.md`; live capture unverified |
+| **Cursor** | `rgt init -g --agent cursor` | Native `postToolUse` (`Shell\|Read`) hook in `hooks.json` + `.cursor/rules/rgt.mdc`; live capture unverified |
+| **GitHub Copilot (VS Code)** | `rgt init --agent copilot` | Dedicated `.github/hooks/rgt.json` (`version: 1`, `postToolUse`) + `.github/copilot-instructions.md`; live capture unverified |
+| **GitHub Copilot CLI** | `rgt init -g --agent copilot` | Dedicated `~/.copilot/hooks/rgt.json` (or workspace `.github/hooks/rgt.json`) + CLI `AGENTS.md`; live capture unverified |
+| **Gemini CLI** | `rgt init -g --agent gemini` | Nested `AfterTool` (`read_file\|run_shell_command`) in `settings.json` + `GEMINI.md`; live capture unverified |
+| **Mistral Vibe** | `rgt init -g --agent vibe` | `[[hooks]]` (`type = "post_tool"`) in `hooks.toml` + `AGENTS.md`; live capture unverified |
+| **OpenCode** | `rgt init -g --agent opencode` | TypeScript plugin (`.opencode/plugins/rgt.ts` / `~/.config/opencode/plugins/rgt.ts`) |
+| **Pi** | `rgt init --agent pi` (or `-g`) | Default-export TypeScript extension (`rgt.ts`) + loaded project or user guidance |
+| **Hermes** | `rgt init --agent hermes` | Python plugin (`__init__.py` + `plugin.yaml`) + `config.yaml` `plugins.enabled` + project context guidance |
 | **Codex CLI** | `rgt init --agent codex` | Native `PostToolUse` hook plus `AGENTS.md`; trust review required and read capture unverified |
 | **Windsurf** | `rgt init --agent windsurf` | Native `post_read_code` hook plus `.windsurfrules`; event supplies a path only, so value capture is instruction-only |
-| **Cline / Roo Code** | `rgt init --agent cline` | `.clinerules` |
-| **Google Antigravity** | `rgt init --agent antigravity` | `.agents/rules/antigravity-rgt-rules.md` |
+| **Cline** | `rgt init --agent cline` | Native `PostToolUse` hook script (`.clinerules/hooks/PostToolUse` or `.ps1`; global `~/Documents/Cline/Hooks/`) + `.clinerules/rgt.md`; live capture unverified |
+| **Roo Code** | `rgt init --agent roo-code` | Guidance block in `.roo/rules/rgt.md` (`~/.roo/rules/rgt.md` with `-g`) |
+| **Google Antigravity** | `rgt init --agent antigravity` | Native `PostToolUse`-only hook in `.agents/hooks.json` (`~/.gemini/config/hooks.json` with `-g`) + rules; notification-only, value capture is instruction-only |
 | **Kilo Code** | `rgt init --agent kilocode` | `.kilocode/rules/rgt-rules.md` |
 
 Accepted `--agent` values: `claude-code`, `cursor`, `codex`, `windsurf`, `copilot`, `gemini`, `vibe`, `opencode`, `pi`, `hermes`, `cline`, `antigravity`, `kilocode`, plus aliases `claude`, `roo-code`, `kilo`.

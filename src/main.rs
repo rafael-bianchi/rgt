@@ -23,9 +23,9 @@ enum Commands {
     Init {
         /// Detect and configure global registrations. An artifact does not
         /// verify that the client loaded it or that a read path captures values.
-        /// Native hooks: Claude Code, Cursor, Copilot Chat, Gemini CLI,
-        /// Mistral Vibe, Codex CLI, Windsurf. Plugins: OpenCode, Pi, Hermes.
-        /// Guidance: Copilot CLI, Cline/Roo Code, Antigravity, Kilo.
+        /// Native hooks: Claude Code, Cursor, Copilot Chat & CLI, Gemini CLI,
+        /// Mistral Vibe, Codex CLI, Windsurf, Cline, Antigravity.
+        /// Plugins: OpenCode, Pi, Hermes. Guidance: Roo Code, Kilo.
         #[arg(short = 'g', long)]
         global: bool,
 

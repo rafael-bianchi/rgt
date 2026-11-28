@@ -219,10 +219,18 @@ mod tests {
                 .unwrap();
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "{agent} must fail open");
-            assert!(
-                output.stdout.is_empty(),
-                "{agent} neutral no-op must be empty"
-            );
+            if agent == "antigravity" {
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    "{}",
+                    "antigravity neutral no-op must return {{}}"
+                );
+            } else {
+                assert!(
+                    output.stdout.is_empty(),
+                    "{agent} neutral no-op must be empty"
+                );
+            }
         }
     }
 
@@ -352,5 +360,203 @@ mod tests {
             "OpenCode should capture node from newline-terminated file"
         );
         assert_eq!(nodes[0].value.to_string_repr(), "42");
+    }
+
+    #[test]
+    fn cline_post_tool_use_captures_and_antigravity_emits_empty_json_with_zero_nodes() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let dir = tempdir().unwrap();
+        assert!(Command::new(env!("CARGO_BIN_EXE_rgt"))
+            .args(["init", "--agent", "cline"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        let csv_path = dir.path().join("cline_data.csv");
+        let csv_content = "revenue,88\n";
+        std::fs::write(&csv_path, csv_content).unwrap();
+
+        let cline_payload = serde_json::json!({
+            "hookName": "PostToolUse",
+            "toolName": "read_file",
+            "toolInput": { "file_path": csv_path.to_string_lossy() },
+            "toolResult": { "content": csv_content, "success": true },
+            "cwd": dir.path().to_string_lossy()
+        });
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rgt"))
+            .args(["hook", "post", "--agent", "cline", "--rgt-managed"])
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(cline_payload.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+
+        let db = rgt::store::DbStore::open_in_project(dir.path()).unwrap();
+        let nodes = rgt::store::queries::list_all_nodes(db.conn()).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].value.to_string_repr(), "88");
+
+        // Antigravity PostToolUse must ALWAYS print `{}` across valid, empty,
+        // malformed, and oversized payloads, and must NEVER add value nodes.
+        let valid_ag = serde_json::json!({
+            "hookEventName": "PostToolUse",
+            "toolCall": { "name": "view_file", "args": { "file_path": csv_path.to_string_lossy() } },
+            "cwd": dir.path().to_string_lossy()
+        })
+        .to_string();
+        let oversized = format!("{{\"data\":\"{}\"}}", "x".repeat(9 * 1024 * 1024));
+        for input in [valid_ag.as_str(), "", "{ broken json", oversized.as_str()] {
+            let mut ag_child = Command::new(env!("CARGO_BIN_EXE_rgt"))
+                .args(["hook", "post", "--agent", "antigravity", "--rgt-managed"])
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = ag_child.stdin.take().unwrap();
+            if let Err(err) = stdin.write_all(input.as_bytes()) {
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::BrokenPipe,
+                    "unexpected stdin error: {err}"
+                );
+            }
+            drop(stdin);
+            let ag_out = ag_child.wait_with_output().unwrap();
+            assert!(ag_out.status.success());
+            let stdout = String::from_utf8_lossy(&ag_out.stdout);
+            assert_eq!(stdout.trim(), "{}", "antigravity must print {{}} on stdout");
+        }
+
+        // Stalled stdin held open past the 250 ms deadline must fail open quickly with `{}`.
+        let mut stalled_child = Command::new(env!("CARGO_BIN_EXE_rgt"))
+            .args(["hook", "post", "--agent", "antigravity", "--rgt-managed"])
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut held_stdin = stalled_child.stdin.take().unwrap();
+        let _ = held_stdin.write_all(b"{\"toolCall\":");
+        let start = std::time::Instant::now();
+        let stalled_out = stalled_child.wait_with_output().unwrap();
+        let elapsed = start.elapsed();
+        drop(held_stdin);
+        assert!(stalled_out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&stalled_out.stdout).trim(),
+            "{}",
+            "antigravity must print {{}} on stdout when stdin stalls"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "stalled stdin exceeded sub-second budget: {elapsed:?}"
+        );
+
+        let nodes_after = rgt::store::queries::list_all_nodes(db.conn()).unwrap();
+        assert_eq!(
+            nodes_after.len(),
+            1,
+            "antigravity must never create new root nodes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cline_posix_hook_script_captures_quickly_and_fails_open_on_stalled_stdin() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = rgt::store::DbStore::open_in_project(dir.path()).unwrap();
+        let data_path = dir.path().join("cline_data.csv");
+        let content = "metric,9182\n";
+        std::fs::write(&data_path, content).unwrap();
+
+        let hook_path = dir.path().join("PostToolUse");
+        std::fs::write(
+            &hook_path,
+            rgt::hooks::glue::cline_posix_hook(env!("CARGO_BIN_EXE_rgt")),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let payload = serde_json::json!({
+            "hookName": "PostToolUse",
+            "cwd": dir.path().to_string_lossy(),
+            "toolName": "read_file",
+            "toolInput": { "file_path": data_path.to_string_lossy() },
+            "toolResult": { "content": content, "success": true }
+        })
+        .to_string();
+
+        let start = std::time::Instant::now();
+        let mut child = Command::new(&hook_path)
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let elapsed = start.elapsed();
+        assert!(out.status.success(), "cline posix hook must exit 0");
+        assert!(
+            out.stdout.is_empty(),
+            "cline posix hook must emit no stdout"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(750),
+            "normal cline posix hook leaked watchdog sleep: {elapsed:?}"
+        );
+        let nodes = rgt::store::queries::list_all_nodes(db.conn()).unwrap();
+        assert_eq!(nodes.len(), 1, "cline posix hook must capture 9182");
+
+        // Stalled stdin held open without EOF must still exit 0 within ~1 s without hanging.
+        let mut stalled = Command::new(&hook_path)
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut held_stdin = stalled.stdin.take().unwrap();
+        let _ = held_stdin.write_all(b"{\"hookName\":");
+        let stall_start = std::time::Instant::now();
+        let stalled_out = stalled.wait_with_output().unwrap();
+        let stall_elapsed = stall_start.elapsed();
+        drop(held_stdin);
+        assert!(stalled_out.status.success());
+        assert!(
+            stall_elapsed < std::time::Duration::from_secs(1),
+            "stalled cline posix hook hung past budget: {stall_elapsed:?}"
+        );
+        assert_eq!(
+            rgt::store::queries::list_all_nodes(db.conn())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

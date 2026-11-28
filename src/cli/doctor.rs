@@ -201,16 +201,16 @@ pub fn execute_doctor() -> Result<i32, String> {
             ) {
             let (path, init_command) = match registration.scope {
                 crate::hooks::registration::RegistrationScope::Project => (
-                    std::path::PathBuf::from(".hermes/config.toml"),
+                    std::path::PathBuf::from(".hermes/config.yaml"),
                     "rgt init --agent hermes",
                 ),
                 crate::hooks::registration::RegistrationScope::User => (
-                    home.join(".hermes/config.toml"),
+                    home.join(".hermes/config.yaml"),
                     "rgt init -g --agent hermes",
                 ),
             };
             format!(
-                " Check `plugins.enabled` for `rgt` in {}; repair malformed TOML or run `{init_command}`.",
+                " Check `plugins.enabled` for `rgt` in {}; repair malformed YAML or run `{init_command}`.",
                 path.display()
             )
         } else {
