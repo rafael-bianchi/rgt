@@ -49,3 +49,4 @@ specs/*
 !specs/052-adversarial-review-remediation/
 !specs/053-critical-review-remediation/
 !specs/054-harness-hook-modernization/
+!specs/055-verify-integration-alignment/

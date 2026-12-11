@@ -326,7 +326,7 @@ RGT writes a native registration, plugin, or instructions for 13 AI coding tools
 | **GitHub Copilot CLI** | `rgt init -g --agent copilot` | Dedicated `~/.copilot/hooks/rgt.json` (or workspace `.github/hooks/rgt.json`) + CLI `AGENTS.md`; live capture unverified |
 | **Gemini CLI** | `rgt init -g --agent gemini` | Nested `AfterTool` (`read_file\|run_shell_command`) in `settings.json` + `GEMINI.md`; live capture unverified |
 | **Mistral Vibe** | `rgt init -g --agent vibe` | `[[hooks]]` (`type = "post_tool"`) in `hooks.toml` + `AGENTS.md`; live capture unverified |
-| **OpenCode** | `rgt init -g --agent opencode` | TypeScript plugin (`.opencode/plugins/rgt.ts` / `~/.config/opencode/plugins/rgt.ts`) |
+| **OpenCode** | `rgt init -g --agent opencode` | TypeScript plugin (`.opencode/plugins/rgt.ts` / `~/.config/opencode/plugins/rgt.ts`); [verified capture is limited to the documented project-scope read path](docs/compatibility/surfaces/opencode.md) |
 | **Pi** | `rgt init --agent pi` (or `-g`) | Default-export TypeScript extension (`rgt.ts`) + loaded project or user guidance |
 | **Hermes** | `rgt init --agent hermes` | Python plugin (`__init__.py` + `plugin.yaml`) + `config.yaml` `plugins.enabled` + project context guidance |
 | **Codex CLI** | `rgt init --agent codex` | Native `PostToolUse` hook plus `AGENTS.md`; trust review required and read capture unverified |

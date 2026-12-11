@@ -1,6 +1,8 @@
 # GitHub Copilot Chat (VS Code)
 
-**RGT canonical agent**: `copilot`; **surface ID**: `copilot-chat`. RGT writes a dedicated `.github/hooks/rgt.json` (`version: 1`, `hooks.postToolUse`) in project workspaces alongside an RGT-owned guidance block in `.github/copilot-instructions.md`. Legacy `github.copilot.chat.hooks` entries in `.vscode/settings.json` or VS Code User `settings.json` are backed up (`.rgt.bak`) and stripped on init without disturbing unrelated VS Code settings; non-RGT or incompatible existing `rgt.json` files are left untouched as ownership conflicts.
+**RGT canonical agent**: `copilot`; **surface ID**: `copilot-chat`. RGT writes a dedicated `.github/hooks/rgt.json` (`version: 1`, `hooks.postToolUse`) in project workspaces alongside an RGT-owned guidance block in `.github/copilot-instructions.md`. Project init can back up and remove obsolete RGT entries in `.vscode/settings.json`. Global init checks legacy VS Code User settings but writes the user hook for Copilot CLI only. In both modes, unrelated VS Code settings are preserved; non-RGT or incompatible existing `rgt.json` files are left untouched as ownership conflicts.
+
+Use `rgt record <file>` while live Chat capture remains unverified.
 
 ## Candidate read path
 
