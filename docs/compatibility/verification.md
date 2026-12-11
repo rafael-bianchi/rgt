@@ -350,3 +350,20 @@ rtk git diff --check                                                       exit 
 ```
 
 The release build, manual latency runner, hosted workflows, and native-client sessions were not run in Phase 19. Existing verified OpenCode evidence applies only to its recorded version, platform, and read path.
+
+## Focused integration alignment — 2026-12-10
+
+The checks used RGT 0.9.0 on macOS arm64 with synthetic files and disposable project stores. The current [support matrix](support-matrix.md) identifies installer scope and manual fallback for all 15 surfaces.
+
+| Workflow | Attempt and outcome |
+| --- | --- |
+| OpenCode 2.0.32, project | Project plugin setup succeeded. The native run using the historical free model identifier timed out after 15 seconds before any read result could be confirmed. The graph remained empty. Complete matching reads, the no-value case, newline handling, and partial reads remain unverified for this tuple. |
+| Codex CLI 0.175.0, project | Project hook setup succeeded. An ephemeral session requesting recognized shell reads timed out after 15 seconds. Hook trust, invocation, and completed shell output were not observed. The graph remained empty. |
+| Pi 0.86.0, project | The fallback host's extension setup succeeded. The session exited before a completed read, reporting a missing Azure OpenAI base URL. The graph remained empty. |
+| Antigravity 2.32.1, project guidance | The application bundle was present. No interactive host session was available to observe guidance loading. In a separate local smoke check, RGT generated the project guidance and manually recorded a synthetic file with two expected roots and file lineage. The host workflow remains unverified. |
+
+Use the manual recording guidance for unverified read paths. The current `opencode_captures_newline_terminated_file` contract test records an eligible synthetic result whose display omitted a final newline. The prior native run used RGT 0.6.0 and excluded this case. The fixture does not extend the native claim.
+
+The existing OpenCode success and no-value records still match on read path, client and RGT versions, platform, and project scope. The native tool results were preserved, and the no-value case added zero roots. See the [paired observation references](evidence/README.md#installation-scope-review). This pass added no native evidence records.
+
+The offline build and the compatibility, doctor, hook, and installer contract checks passed. The full offline Rust suite passed with 601 tests and three ignored. Formatting, Clippy for all targets, and the Git whitespace check passed. No hosted CI ran.
